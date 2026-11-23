@@ -38,6 +38,7 @@ import { AuditAction, AuditSubject, logAudit } from "./audit.js";
 import { activeAssignmentWhere, roleIdByCode } from "./iam.js";
 import { buildJourneyProgress, LEGAL_DOCS_CHANGED_REASON } from "./journey-steps.js";
 import { pinRequestDocuments, skippedDocumentCodes } from "./legal.js";
+import { snapshotAgreement, type AgreementRequest } from "./organization-agreement.js";
 import { NotificationType, bdiApproverIds, notifyUsers, organizationMemberIds } from "./notify.js";
 import { NAME_FIELDS, fullNameTh } from "./person-name.js";
 import { ROLE_CODES } from "./system.js";
@@ -468,6 +469,7 @@ export async function joinOptionalDocument(params: {
   attestedAt: Date;
   ipAddress: string | null;
   userAgent: string | null;
+  agreementRequest?: AgreementRequest | null;
 }): Promise<{ approvalId: string }> {
   const latest = await joinableVersion(params);
   if (latest.id !== params.acknowledgedVersionId) {
@@ -569,6 +571,11 @@ interface SignInput {
   confirmationText: string;
   ipAddress: string | null;
   userAgent: string | null;
+  /**
+   * ข้อมูลที่เอกสารพิมพ์ ณ ตอนลงนาม (`currentAgreementRequest()` ใน routes/organizations.ts) — เก็บลง legal.document_snapshot
+   * ฝ่าย BDI ใช้ค่าที่หน่วยงานลงนามไว้ ค่านี้ใช้เฉพาะเมื่อหน่วยงานลงนามก่อนมีตาราง
+   */
+  agreementRequest?: AgreementRequest | null;
 }
 
 /** ชื่อ-ตำแหน่งของผู้ลงนาม ณ เวลาลงนาม — เอกสารที่ลงนามแล้วพิมพ์ค่านี้ ไม่อ่านค่าปัจจุบันของบัญชี */
@@ -633,6 +640,14 @@ async function signApprovalInTx(
         userAgent: params.userAgent,
         createdBy: params.userAccountId,
       },
+    });
+    // เก็บค่าของทุกช่องในเอกสาร ณ ตอนลงนาม (ข้อมูลหน่วยงานและผู้มีอำนาจปัจจุบัน) — เปิดภายหลังได้เนื้อหาเดิม
+    await snapshotAgreement(tx, {
+      subject: { subjectType: SUBJECT, subjectId: approval.id },
+      reviewTaskId: task.id,
+      versionIds: [approval.legalDocumentVersionId],
+      request: params.agreementRequest ?? null,
+      actorId: params.userAccountId,
     });
     await tx.legalAcceptance.create({
       data: {
@@ -732,6 +747,15 @@ export async function approveReacceptance(params: SignInput): Promise<{ unlocked
         userAgent: params.userAgent,
         createdBy: params.userAccountId,
       },
+    });
+
+    // ค่าที่หน่วยงานลงนามไว้ + ลายมือชื่อ BDI
+    await snapshotAgreement(tx, {
+      subject: { subjectType: SUBJECT, subjectId: approval.id },
+      reviewTaskId: task.id,
+      versionIds: [approval.legalDocumentVersionId],
+      request: params.agreementRequest ?? null,
+      actorId: params.userAccountId,
     });
 
     const now = new Date();

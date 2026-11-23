@@ -18,7 +18,7 @@
  * เห็นหน่วยงานตัวเอง: ผู้ใช้และผู้มีอำนาจอนุมัติของหน่วยงาน
  * ทำรายการได้: ผู้มีอำนาจอนุมัติของหน่วยงาน (ลงนาม ขอเข้าร่วม) และผู้มีอำนาจอนุมัติของ BDI (อนุมัติ) — ที่เหลือดูอย่างเดียว
  */
-import { AttachmentOwnerType, AttachmentType, OrganizationStatus, type SubjectType } from "@prisma/client";
+import { AttachmentOwnerType, AttachmentType, OrganizationStatus, SubjectType } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 
@@ -46,7 +46,7 @@ import { accountNameTh } from "../lib/person-name.js";
 import { ROLE_CODES } from "../lib/system.js";
 import { WorkflowError } from "../lib/workflow.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
-import { approvedAgreementRequest } from "./organizations.js";
+import { approvedAgreementRequest, currentAgreementRequest } from "./organizations.js";
 
 export const legalStatusRouter = Router();
 legalStatusRouter.use(requireAuth);
@@ -476,7 +476,16 @@ async function sendSignedPdf(
   const hasPlaceholders =
     assertKnownPlaceholders(await templateDocx(prisma, version.id), variableScopeOf(version.legalDocument.applicationScope))
       .length > 0;
-  const request = hasPlaceholders ? await approvedAgreementRequest(params.organizationId) : null;
+  /**
+   * เวอร์ชันที่ลงนามแล้ว: agreementPdf() ใช้ค่าที่เก็บไว้ตอนลงนาม (legal.document_snapshot) ไม่ได้อ่านข้อมูลนี้เลย
+   * ยังไม่มีใครลงนาม (ตัวอย่างในกล่องลงนาม/ขอเข้าร่วม): งานลงนามเวอร์ชันใหม่พิมพ์ข้อมูลหน่วยงานและผู้มีอำนาจปัจจุบัน
+   * ซึ่งเป็นค่าที่จะถูกเก็บเมื่อกดลงนาม · คำขอลงทะเบียนพิมพ์ข้อมูลของคำขอ
+   */
+  const request = !hasPlaceholders
+    ? null
+    : signatureSubject.subjectType === SubjectType.ORGANIZATION_REGISTRATION_REQUEST
+      ? await approvedAgreementRequest(params.organizationId)
+      : await currentAgreementRequest(params.organizationId, null);
   if (request) {
     const pdf = await agreementPdf(prisma, {
       request,
@@ -530,10 +539,16 @@ legalStatusRouter.post("/approvals/:id/sign", requireRole(ROLE_CODES.ORGANIZATIO
     res.status(400).json({ error: "stale_documents", message: "เอกสารมีเวอร์ชันใหม่ระหว่างที่เปิดหน้านี้อยู่ กรุณาโหลดหน้าและอ่านอีกครั้ง" });
     return;
   }
+  const signing = await prisma.organizationLegalApproval.findUnique({
+    where: { id: params.data.id },
+    select: { organizationId: true },
+  });
   try {
     const result = await signReacceptance({
       approvalId: params.data.id,
       userAccountId: req.session!.sub,
+      // ข้อมูลหน่วยงานและผู้ลงนาม ณ ตอนนี้ — เก็บเป็นค่าของเอกสารที่ลงนาม (legal.document_snapshot)
+      agreementRequest: signing ? await currentAgreementRequest(signing.organizationId, req.session!.sub) : null,
       confirmationText: body.data.confirmationText,
       attestationText: body.data.attestationText,
       attestedAt: new Date(body.data.acknowledgements[0]?.attestedAt ?? Date.now()),
@@ -558,10 +573,18 @@ legalStatusRouter.post("/approvals/:id/approve", requireRole(ROLE_CODES.BDI_FINA
     res.status(400).json({ error: "stale_documents", message: "เอกสารมีเวอร์ชันใหม่ระหว่างที่เปิดหน้านี้อยู่ กรุณาโหลดหน้าและอ่านอีกครั้ง" });
     return;
   }
+  // ใช้เฉพาะเมื่อหน่วยงานลงนามก่อนมีตาราง legal.document_snapshot — ปกติ BDI ต่อจากค่าที่หน่วยงานลงนามไว้
+  const approving = await prisma.organizationLegalApproval.findUnique({
+    where: { id: params.data.id },
+    select: { organizationId: true, orgApprovalReviewTask: { select: { completedBy: true } } },
+  });
   try {
     const result = await approveReacceptance({
       approvalId: params.data.id,
       userAccountId: req.session!.sub,
+      agreementRequest: approving
+        ? await currentAgreementRequest(approving.organizationId, approving.orgApprovalReviewTask?.completedBy ?? null)
+        : null,
       confirmationText: body.data.confirmationText,
       ipAddress: req.ip ?? null,
       userAgent: req.get("user-agent") ?? null,
@@ -586,6 +609,7 @@ legalStatusRouter.post("/join", requireRole(ROLE_CODES.ORGANIZATION_APPROVER), a
       legalDocumentId: body.data.documentId,
       userAccountId: req.session!.sub,
       acknowledgedVersionId: body.data.acknowledgements[0]?.versionId ?? "",
+      agreementRequest: await currentAgreementRequest(organizationId, req.session!.sub),
       confirmationText: body.data.confirmationText,
       attestationText: body.data.attestationText,
       attestedAt: new Date(body.data.acknowledgements[0]?.attestedAt ?? Date.now()),

@@ -1,0 +1,114 @@
+/**
+ * เก็บค่าของเอกสาร (`legal.document_snapshot`) ให้การลงนามที่ยังไม่มีค่า — ใช้โดยสคริปต์ `backfill:signed-document-values`
+ * และท้าย `seed:demo` / `seed:legal-reacceptance` (seed เขียนแถวลงนามเองโดยไม่ผ่านด่าน จึงต้องเก็บค่าให้เหมือนการลงนามจริง)
+ * รายละเอียดอยู่ที่ src/scripts/backfill-signed-document-values.ts
+ */
+import { ConfirmationType, SubjectType, type Prisma } from "@prisma/client";
+
+import { prisma } from "../db.js";
+import { snapshotDatasetDocuments } from "./dataset-document.js";
+import { snapshotAgreement } from "./organization-agreement.js";
+import { datasetDocumentRequestById } from "../routes/dataset-requests.js";
+import { agreementRequestById, currentAgreementRequest } from "../routes/organizations.js";
+
+const rowSelect = {
+  reviewTaskId: true,
+  subjectType: true,
+  subjectId: true,
+  confirmationType: true,
+  userAccountId: true,
+  organizationId: true,
+  confirmationPayloadJson: true,
+} as const;
+type Row = Prisma.SignatureConfirmationGetPayload<{ select: typeof rowSelect }>;
+
+/** เวอร์ชันที่ลงนามในด่านนั้น — payload ก่อน → legal_acceptance ของด่าน → ของการลงนามฝั่งหน่วยงานล่าสุด (ฝั่ง BDI) → ชุดที่คำขอนำส่งรอบล่าสุด */
+async function versionIdsOf(row: Row): Promise<string[]> {
+  const fromPayload = (row.confirmationPayloadJson as { documentVersionIds?: unknown } | null)?.documentVersionIds;
+  if (Array.isArray(fromPayload) && fromPayload.length > 0) return fromPayload.filter((v): v is string => typeof v === "string");
+  const accepted = await prisma.legalAcceptance.findMany({ where: { reviewTaskId: row.reviewTaskId }, select: { legalDocumentVersionId: true } });
+  if (accepted.length > 0) return accepted.map((a) => a.legalDocumentVersionId);
+  const org = await prisma.legalAcceptance.findMany({
+    where: { subjectType: row.subjectType, subjectId: row.subjectId },
+    orderBy: { acceptedAt: "desc" },
+    select: { legalDocumentVersionId: true, reviewTaskId: true },
+  });
+  const latestTask = org[0]?.reviewTaskId;
+  if (latestTask) return org.filter((a) => a.reviewTaskId === latestTask).map((a) => a.legalDocumentVersionId);
+  // ไม่มีหลักฐานรายฉบับเลย (แถวที่ seed เขียนเอง) — ใช้ชุดเอกสารที่คำขอนำส่งรอบล่าสุด
+  const pinned = await prisma.requestDocumentSnapshot.findMany({
+    where: { subjectType: row.subjectType, subjectId: row.subjectId },
+    orderBy: { submissionNo: "desc" },
+    select: { submissionNo: true, legalDocumentVersionId: true },
+  });
+  const latestSubmission = pinned[0]?.submissionNo;
+  return pinned.filter((p) => p.submissionNo === latestSubmission).map((p) => p.legalDocumentVersionId);
+}
+
+export async function backfillSignedDocumentValues(write: boolean, log: (line: string) => void = console.log) {
+  const rows = await prisma.signatureConfirmation.findMany({
+    where: {
+      subjectType: {
+        in: [SubjectType.ORGANIZATION_REGISTRATION_REQUEST, SubjectType.ORGANIZATION_LEGAL_APPROVAL, SubjectType.DATASET_REGISTRATION_REQUEST],
+      },
+    },
+    orderBy: { confirmedAt: "asc" },
+    select: rowSelect,
+  });
+  const done = new Set(
+    (await prisma.documentSnapshot.findMany({ select: { reviewTaskId: true }, distinct: ["reviewTaskId"] })).map((r) => r.reviewTaskId),
+  );
+  const pending = rows.filter((r) => !done.has(r.reviewTaskId));
+  log(`การลงนามทั้งหมด ${rows.length} · ยังไม่มีค่าของเอกสาร ${pending.length}`);
+
+  let written = 0;
+  let skipped = 0;
+  for (const row of pending) {
+    const versionIds = await versionIdsOf(row);
+    const subject = { subjectType: row.subjectType, subjectId: row.subjectId };
+    let ready = false;
+    if (row.subjectType === SubjectType.DATASET_REGISTRATION_REQUEST) {
+      const request = await datasetDocumentRequestById(row.subjectId);
+      if (request && versionIds.length > 0) {
+        ready = true;
+        if (write) {
+          await prisma.$transaction((tx) =>
+            snapshotDatasetDocuments(tx, { request, reviewTaskId: row.reviewTaskId, versionIds, actorId: row.userAccountId }),
+          );
+        }
+      }
+    } else {
+      let request = null;
+      if (row.subjectType === SubjectType.ORGANIZATION_REGISTRATION_REQUEST) {
+        request = await agreementRequestById(row.subjectId);
+      } else if (row.organizationId) {
+        const orgSigner =
+          row.confirmationType === ConfirmationType.ORGANIZATION_APPROVAL
+            ? row.userAccountId
+            : ((
+                await prisma.signatureConfirmation.findFirst({
+                  where: { ...subject, confirmationType: ConfirmationType.ORGANIZATION_APPROVAL },
+                  orderBy: { confirmedAt: "desc" },
+                  select: { userAccountId: true },
+                })
+              )?.userAccountId ?? null);
+        request = await currentAgreementRequest(row.organizationId, orgSigner);
+      }
+      if (request && versionIds.length > 0) {
+        ready = true;
+        if (write) {
+          await prisma.$transaction((tx) =>
+            snapshotAgreement(tx, { subject, reviewTaskId: row.reviewTaskId, versionIds, request, actorId: row.userAccountId }),
+          );
+        }
+      }
+    }
+    if (ready) written++;
+    else {
+      skipped++;
+      log(`  ข้าม ${row.subjectType} ${row.subjectId} (ด่าน ${row.reviewTaskId}) — ไม่พบข้อมูลคำขอหรือเวอร์ชันที่ลงนาม`);
+    }
+  }
+  log(write ? `เก็บแล้ว ${written} ด่าน · ข้าม ${skipped}` : `จะเก็บ ${written} ด่าน · ข้าม ${skipped} (ยังไม่ได้เขียน — ใส่ --write)`);
+    return { written, skipped };
+}

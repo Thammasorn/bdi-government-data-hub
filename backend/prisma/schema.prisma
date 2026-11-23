@@ -645,6 +645,7 @@ model ReviewTask {
   signatures       SignatureConfirmation[]
   orgApprovalOf    OrganizationLegalApproval[] @relation("OrgApprovalTask")
   bdiApprovalOf    OrganizationLegalApproval[] @relation("BdiApprovalTask")
+  documentSnapshots DocumentSnapshot[]
 
   @@index([subjectType, subjectId, sequenceNumber])
   @@index([assignedUserId, status])
@@ -1474,6 +1475,7 @@ model LegalDocumentVersion {
 
   acceptances LegalAcceptance[]
   snapshots   RequestDocumentSnapshot[]
+  signedSnapshots DocumentSnapshot[]
 
   approvalsForVersion OrganizationLegalApproval[] @relation("ApprovalVersion")
   approvalsSupersede  OrganizationLegalApproval[] @relation("ApprovalPreviousVersion")
@@ -1492,6 +1494,42 @@ model LegalDocumentVersion {
 ///
 /// หนึ่งการนำส่ง = หนึ่ง `submission_no` คำขอที่ถูกส่งกลับแล้วนำส่งใหม่ได้ชุดใหม่ (เลขถัดไป) ชุดเก่าเก็บไว้เป็นประวัติ
 /// ชุดที่ใช้อยู่คือเลขสูงสุดของคำขอนั้น
+/// ค่าของทุกช่องในเอกสารที่ลงนามแล้ว — เอกสารที่ลงนามแล้วพิมพ์จากแถวนี้ ไม่อ่านข้อมูลปัจจุบัน (สดแค่บรรทัดพิมพ์)
+/// card "[Enhance] Legal Document Management" 2026-11-23 · ชีต document_snapshot ใน
+/// assets/db_schema/update_table_schemas_enhance_legal_doc_flow.xlsx · กรณีทดสอบชุด J ใน docs/26
+///
+/// เบี่ยงจากดีไซน์: ดีไซน์เก็บครั้งเดียวตอน BDI อนุมัติ (`approved_review_task_id`) — ที่นี่เก็บทุกครั้งที่ลงนาม
+/// (`review_task_id` = ด่านที่ลงนาม: ORGANIZATION_APPROVAL แล้ว BDI_FINAL_APPROVAL) เพื่อให้สิ่งที่หน่วยงานลงนามถูกเก็บตั้งแต่ตอนลงนาม
+/// และ BDI อนุมัติค่าชุดนั้น (ต่อลายมือชื่อ BDI) ไม่ใช่ข้อมูลที่อาจเปลี่ยนไประหว่างรอ · `snapshot_data` เป็นค่าตามชื่อตัวแปรของ
+/// template แบบแบน (`org.name`, `org_approver.position`, …) ไม่ใช่ JSON ซ้อนตามตัวอย่างในชีต — เป็นสิ่งที่ template ใช้ตรง ๆ
+/// ไม่มี `document.*` (มาจากแถวเวอร์ชันที่ไม่เปลี่ยน) และบรรทัดพิมพ์ (ของคนที่เปิด)
+model DocumentSnapshot {
+  id String @id @default(uuid()) @db.Uuid
+
+  /// ORGANIZATION_REGISTRATION_REQUEST · ORGANIZATION_LEGAL_APPROVAL · DATASET_REGISTRATION_REQUEST — logical reference ไม่มี FK
+  subjectType SubjectType @map("subject_type")
+  subjectId   String      @map("subject_id") @db.Uuid
+
+  /// A0 … A4 ณ ตอนลงนาม
+  documentType String @map("document_type") @db.VarChar(16)
+
+  templateVersionId String               @map("template_version_id") @db.Uuid
+  templateVersion   LegalDocumentVersion @relation(fields: [templateVersionId], references: [id])
+
+  snapshotData Json @map("snapshot_data") @db.JsonB
+
+  reviewTaskId String     @map("review_task_id") @db.Uuid
+  reviewTask   ReviewTask @relation(fields: [reviewTaskId], references: [id])
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  createdBy String   @map("created_by") @db.Uuid
+
+  @@unique([reviewTaskId, templateVersionId])
+  @@index([subjectType, subjectId, templateVersionId])
+  @@map("document_snapshot")
+  @@schema("legal")
+}
+
 model RequestDocumentSnapshot {
   id String @id @default(uuid()) @db.Uuid
 

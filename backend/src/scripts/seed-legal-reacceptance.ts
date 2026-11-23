@@ -42,6 +42,7 @@ import { assignRole } from "../lib/iam.js";
 import { LEGAL_SCOPES, pinSubmittedRequest, publishVersion } from "../lib/legal.js";
 import { startReacceptance } from "../lib/legal-reacceptance.js";
 import { fullNameTh } from "../lib/person-name.js";
+import { backfillSignedDocumentValues } from "../lib/signed-document-backfill.js";
 import { ROLE_CODES, SYSTEM_USER_ID, type RoleCode } from "../lib/system.js";
 
 const prisma = new PrismaClient();
@@ -338,6 +339,14 @@ async function main(): Promise<void> {
   // ก่อนเปิดงานลงนามเวอร์ชันใหม่ — startReacceptance ไม่แตะคำขอที่อนุมัติแล้ว
   await pinSignedSet(nsoRequest);
   await pinSignedSet(second.request);
+  /**
+   * seed เขียนแถวลงนามเองโดยไม่ผ่านด่าน — เก็บค่าของเอกสาร (legal.document_snapshot) ให้เหมือนการลงนามจริง
+   * ค่าที่ seed:demo เก็บไว้ของสองคำขอนี้ชี้ชุดเอกสารก่อน pin ใหม่ จึงล้างแล้วเก็บใหม่
+   */
+  await prisma.documentSnapshot.deleteMany({
+    where: { subjectType: "ORGANIZATION_REGISTRATION_REQUEST", subjectId: { in: [nsoRequest.id, second.request.id] } },
+  });
+  await backfillSignedDocumentValues(true, () => undefined);
 
   if (stage === "published") {
     for (const code of REACCEPT) {

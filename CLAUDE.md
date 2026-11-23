@@ -73,6 +73,8 @@ The spec lives in Notion, not here. `docs/` holds the expanded, buildable versio
   จนผู้มีอำนาจของหน่วยงานลงนามและผู้มีอำนาจอนุมัติของ BDI อนุมัติ (`legal.organization_legal_approval` + review_task สองด่าน,
   `lib/legal-reacceptance.ts`, `/api/legal-status`) · ล็อกกันเฉพาะงานชุดข้อมูล · คำขอลงทะเบียนที่เปิดอยู่ได้ชุดเอกสารใหม่ หรือถูกย้อนกลับไปที่ผู้มีอำนาจ
   ถ้าผ่านด่านนั้นแล้ว · `display_version_number` คือเลขที่ผู้ใช้เห็น (`{{document.version}}`) · กรณีทดสอบและ `seed:legal-reacceptance`
+- `docs/27-document-snapshot-migration.md` — **runbook ขึ้นระบบ `legal.document_snapshot`** ทุกไซต์ (compose / Azure): สำรอง →
+  build → migration ตอนบูต → `backfill:signed-document-values` ดูก่อนแล้ว `--write` → SQL ตรวจผล · การย้อน · ตารางบันทึกการขึ้นระบบ
 - `docs/17-legal-document-rendering.md` — เอกสารข้อตกลง A0–A3: ทำไมต้องเดินทาง
   `.docx` → LibreOffice → PDF, template อยู่ในฐานข้อมูลไม่ใช่ใน repo, รายชื่อ placeholder
   ที่ใช้ได้, การลงนามที่ฝังอยู่ใน `POST /:id/review`, และคำถามที่ยังค้าง
@@ -1472,6 +1474,16 @@ per-request file, filling `{{printedBy}}` with the **reader** and `{{printedAt}}
 `datasetPdf()` are the split-out halves that build the PDF without storing it; the
 `render*Document()` wrappers still store, and they are what submitting and signing call.
 Documents with no placeholders (A1–A3 today) still stream straight from storage.
+
+**A signed version prints only what was true when it was signed** (card "[Enhance] Legal Document Management", 2026-11-23,
+`docs/22` §7, test set J in `docs/26`). Every signature — the organisation's and BDI's, on all three subjects (registration request,
+`ORGANIZATION_LEGAL_APPROVAL`, dataset request) — writes `legal.document_snapshot`: every placeholder value except the print line and
+`document.*`, one row per (signing task, version). `agreementPdf()` / `datasetPdf()` render from the latest row of the version in a round
+that is still valid and fall back to live data only while nobody has signed. BDI's row is the organisation's values plus BDI's signature,
+not a fresh read. Before this, a re-read printed the organisation's *current* name and the registration form's signatory, so renaming an
+organisation or changing its approver rewrote documents already signed. Anything that deletes `review_task` must delete these rows first
+(Restrict); a database with older signatures needs `npm run backfill:signed-document-values -- --write` once — the per-site runbook is
+`docs/27-document-snapshot-migration.md`.
 
 Nothing overwrites the stored attachment on a read, and that is the point: it is what
 `legal_acceptance` and `signature_confirmation` were written against, one ACTIVE row per slot is

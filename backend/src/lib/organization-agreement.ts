@@ -23,15 +23,23 @@ import {
   AttachmentStatus,
   AttachmentType,
   ConfirmationType,
+  ReviewTaskType,
   SubjectType,
   type Prisma,
   type PrismaClient,
 } from "@prisma/client";
 
 import { publicAttachment, storeAttachment } from "./attachment.js";
-import { DocumentRenderError, renderTemplateToPdf } from "./document-render.js";
+import { DocumentRenderError, renderTemplateToPdf, type TemplateValues } from "./document-render.js";
 import { LEGAL_SCOPES, documentsForRequest, publishedDocuments, templateDocx, type RenderedDocument } from "./legal.js";
-import { agreementValues, type AgreementInput } from "./legal-values.js";
+import { saveSnapshots, snapshotOf, snapshotValuesFor } from "./document-snapshot.js";
+import {
+  agreementValues,
+  bdiSignatureValues,
+  documentValues,
+  printValues,
+  type AgreementInput,
+} from "./legal-values.js";
 import { NAME_FIELDS, fullNameTh } from "./person-name.js";
 import { BDI_ORGANIZATION_ID } from "./system.js";
 
@@ -134,12 +142,101 @@ export interface AgreementDocumentVersion {
   effectiveAt: Date | null;
 }
 
+type SignatureSubject = { subjectType: SubjectType; subjectId: string };
+
+/**
+ * ค่าของทุกช่องในเอกสาร ณ ตอนนี้ (ยกเว้นบรรทัดพิมพ์และช่องของเวอร์ชัน) — ใช้สองที่:
+ * เอกสารที่ยังไม่มีใครลงนาม (render สด) และตอนเก็บค่าตอนลงนาม (`snapshotAgreement()`)
+ */
+async function liveValues(db: Db, request: AgreementRequest, subject: SignatureSubject): Promise<TemplateValues> {
+  const signatures = await signaturesOf(db, subject);
+  // ข้อมูลสำนักงานมาจากแถว organization ของ BDI เอง ไม่ได้ hardcode ทั้งชุด —
+  // ที่ยัง hardcode คือช่องที่ตารางไม่มี (ที่อยู่ ชื่อผู้อำนวยการ) ดู OFFICE_DEFAULTS
+  const office = await db.organization.findUnique({
+    where: { id: BDI_ORGANIZATION_ID },
+    select: { nameTh: true, email: true, phone: true, phoneExtension: true },
+  });
+  const now = new Date();
+  const values = agreementValues({
+    ...request,
+    // วันทำข้อตกลงคือวันที่หน่วยงานนำส่งคำขอ ไม่ใช่วันที่ render — ไม่อย่างนั้นเอกสาร
+    // ฉบับที่ผู้อนุมัติเห็นจะลงวันที่คนละวันกับฉบับที่หน่วยงานกดนำส่ง
+    agreementDate: request.submittedAt ?? now,
+    approverSignedName: signatures.approver.name,
+    approverSignedAt: signatures.approver.at,
+    bdiSignedName: signatures.bdi.name,
+    bdiSignedFirstName: signatures.bdi.firstName,
+    bdiSignedLastName: signatures.bdi.lastName,
+    bdiSignedAt: signatures.bdi.at,
+    officeName: office?.nameTh ?? null,
+    officeEmail: office?.email ?? null,
+    officePhone: office?.phone ?? null,
+    officePhoneExtension: office?.phoneExtension ?? null,
+    printedByName: null,
+    printedAt: now,
+    documentVersionNumber: null,
+    documentEffectiveAt: null,
+  });
+  return snapshotOf(values);
+}
+
+/**
+ * เก็บค่าของเอกสารที่เพิ่งลงนาม (`legal.document_snapshot`) — เรียกใน transaction เดียวกับที่เขียนแถวลงนาม หลังเขียนแถวนั้น
+ *
+ * - ด่านผู้มีอำนาจของหน่วยงาน: ค่าทั้งฉบับจาก `request` ณ ตอนนี้ (สิ่งที่ผู้ลงนามเห็นในกล่องลงนาม) + ลายมือชื่อของเขา
+ * - ด่าน BDI: ค่าที่หน่วยงานลงนามไว้ + ลายมือชื่อ BDI · ถ้าหน่วยงานลงนามก่อนมีตารางนี้ (ไม่มีแถว) ใช้ค่าจาก `request` ณ ตอนนี้
+ */
+export async function snapshotAgreement(
+  db: Db,
+  params: {
+    subject: SignatureSubject;
+    reviewTaskId: string;
+    versionIds: string[];
+    request: AgreementRequest | null;
+    actorId: string;
+  },
+): Promise<void> {
+  const task = await db.reviewTask.findUniqueOrThrow({ where: { id: params.reviewTaskId }, select: { taskType: true } });
+  let live: TemplateValues | null | undefined;
+  const liveOnce = async () => {
+    if (live === undefined) live = params.request ? await liveValues(db, params.request, params.subject) : null;
+    return live;
+  };
+  await saveSnapshots(db, {
+    subject: params.subject,
+    reviewTaskId: params.reviewTaskId,
+    versionIds: params.versionIds,
+    actorId: params.actorId,
+    valuesFor: async (versionId) => {
+      if (task.taskType === ReviewTaskType.BDI_FINAL_APPROVAL) {
+        const signed = await snapshotValuesFor(db, params.subject, versionId);
+        if (signed) {
+          const bdi = (await signaturesOf(db, params.subject)).bdi;
+          return {
+            ...signed,
+            ...bdiSignatureValues({
+              bdiSignedName: bdi.name,
+              bdiSignedFirstName: bdi.firstName,
+              bdiSignedLastName: bdi.lastName,
+              bdiSignedAt: bdi.at,
+            }),
+          };
+        }
+      }
+      return liveOnce();
+    },
+  });
+}
+
 /**
  * เติมข้อมูลของคำขอลงในเอกสารแล้วคืนเป็น PDF — **ไม่เก็บเป็นไฟล์ของคำขอ**
  *
  * แยกออกมาจาก `renderLegalDocument()` เพราะมีผู้เรียกสองแบบที่ต้องการคนละอย่าง:
  * ตอนนำส่ง/ลงนามต้องได้ไฟล์ที่เก็บไว้เป็นหลักฐาน ส่วนตอน**เปิดอ่าน**ต้องได้แค่ PDF
  * ที่ประทับชื่อคนที่กำลังเปิดกับเวลาที่เปิด แล้วทิ้งไป (การ์ด "Document Print Date")
+ *
+ * **เวอร์ชันที่ลงนามแล้วใช้ค่าที่เก็บไว้ตอนลงนาม** (`legal.document_snapshot`, lib/document-snapshot.ts) — สดอยู่แค่บรรทัดพิมพ์
+ * และช่องของเวอร์ชัน (ซึ่งมาจากแถวเวอร์ชันที่ไม่เปลี่ยน) ยังไม่มีใครลงนามจึง render สดจาก `request`
  */
 export async function agreementPdf(
   db: Db,
@@ -154,40 +251,21 @@ export async function agreementPdf(
      * ลายมือชื่อของใคร — ค่าปริยายคือคำขอลงทะเบียนนี้ การลงนามเอกสารกฎหมายเวอร์ชันใหม่ส่งงานลงนามของตัวเอง
      * (subject ORGANIZATION_LEGAL_APPROVAL) เอกสารจึงพิมพ์ชื่อผู้ที่ลงนามเวอร์ชันนั้น ไม่ใช่ผู้ลงนามตอนลงทะเบียน
      */
-    signatureSubject?: { subjectType: SubjectType; subjectId: string };
+    signatureSubject?: SignatureSubject;
   },
 ): Promise<Buffer> {
   const docx = await templateDocx(db, params.document.versionId);
-  const signatures = await signaturesOf(db, params.signatureSubject ?? { subjectType: SUBJECT, subjectId: params.request.id });
-  // ข้อมูลสำนักงานมาจากแถว organization ของ BDI เอง ไม่ได้ hardcode ทั้งชุด —
-  // ที่ยัง hardcode คือช่องที่ตารางไม่มี (ที่อยู่ ชื่อผู้อำนวยการ) ดู OFFICE_DEFAULTS
-  const office = await db.organization.findUnique({
-    where: { id: BDI_ORGANIZATION_ID },
-    select: { nameTh: true, email: true, phone: true, phoneExtension: true },
-  });
-  const now = new Date();
-
-  const values = agreementValues({
-    ...params.request,
-    // วันทำข้อตกลงคือวันที่หน่วยงานนำส่งคำขอ ไม่ใช่วันที่ render — ไม่อย่างนั้นเอกสาร
-    // ฉบับที่ผู้อนุมัติเห็นจะลงวันที่คนละวันกับฉบับที่หน่วยงานกดนำส่ง
-    agreementDate: params.request.submittedAt ?? now,
-    approverSignedName: signatures.approver.name,
-    approverSignedAt: signatures.approver.at,
-    bdiSignedName: signatures.bdi.name,
-    bdiSignedFirstName: signatures.bdi.firstName,
-    bdiSignedLastName: signatures.bdi.lastName,
-    bdiSignedAt: signatures.bdi.at,
-    officeName: office?.nameTh ?? null,
-    officeEmail: office?.email ?? null,
-    officePhone: office?.phone ?? null,
-    officePhoneExtension: office?.phoneExtension ?? null,
-    printedByName: params.printedByName,
-    printedAt: params.printedAt ?? now,
-    documentVersionNumber: params.document.displayVersionNumber,
-    documentEffectiveAt: params.document.effectiveAt,
-  });
-
+  const subject = params.signatureSubject ?? { subjectType: SUBJECT, subjectId: params.request.id };
+  const base =
+    (await snapshotValuesFor(db, subject, params.document.versionId)) ?? (await liveValues(db, params.request, subject));
+  const values: TemplateValues = {
+    ...base,
+    ...documentValues({
+      documentVersionNumber: params.document.displayVersionNumber,
+      documentEffectiveAt: params.document.effectiveAt,
+    }),
+    ...printValues({ printedByName: params.printedByName, printedAt: params.printedAt ?? new Date() }),
+  };
   return renderTemplateToPdf(docx, values, `${params.document.code}.docx`);
 }
 

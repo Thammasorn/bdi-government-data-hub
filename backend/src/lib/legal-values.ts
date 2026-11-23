@@ -215,13 +215,7 @@ export function agreementValues(input: AgreementInput): TemplateValues {
     // ── ลายมือชื่อ ──
     "org_approver.signature": input.approverSignedName ?? "",
     "org_approver.signedDate": date(input.approverSignedAt),
-    "bdi_approver.signature": input.bdiSignedName ?? "",
-    "bdi_approver.signedDate": date(input.bdiSignedAt),
-    "bdi_approver.firstName": input.bdiSignedFirstName ?? "",
-    "bdi_approver.lastName": input.bdiSignedLastName ?? "",
-    // \n กลายเป็นการขึ้นบรรทัดจริงใน Word (docxtemplater ตั้ง linebreaks: true)
-    // ตราจึงอยู่บรรทัดเหนือบรรทัดลงนามในช่องเดียวกันของตาราง
-    "bdi_approver.endorsement": input.bdiSignedAt ? `${ENDORSEMENT_TEXT}\n` : "",
+    ...bdiSignatureValues(input),
 
     // ── สำนักงาน ──
     "bdi.name": input.officeName || OFFICE_DEFAULTS.name,
@@ -232,18 +226,61 @@ export function agreementValues(input: AgreementInput): TemplateValues {
     "bdi.directorName": OFFICE_DEFAULTS.directorName,
     "bdi.directorPosition": OFFICE_DEFAULTS.directorPosition,
 
-    // ── ตัวเอกสารเอง ──
-    "document.version":
-      input.documentVersionNumber ?? "",
-    "document.effectiveDate": date(input.documentEffectiveAt),
-
     // ── ระบบ ──
     "system.name": SYSTEM_NAME,
+
+    // ── ตัวเอกสารเอง + บรรทัดพิมพ์ ──
+    ...documentValues(input),
+    ...printValues(input),
+  };
+}
+
+/**
+ * ช่องลายมือชื่อฝ่าย BDI — แยกออกมาเพราะการลงนามของ BDI ต่อท้ายค่าที่ฝ่ายหน่วยงานลงนามไว้แล้ว
+ * (`attachFrozenValues()` ใน lib/organization-agreement.ts) ไม่ได้คำนวณเอกสารทั้งฉบับใหม่
+ */
+export function bdiSignatureValues(input: {
+  bdiSignedName: string | null;
+  bdiSignedFirstName: string | null;
+  bdiSignedLastName: string | null;
+  bdiSignedAt: Date | null;
+}): TemplateValues {
+  return {
+    "bdi_approver.signature": input.bdiSignedName ?? "",
+    "bdi_approver.signedDate": input.bdiSignedAt ? thaiLongDate(input.bdiSignedAt) : "",
+    "bdi_approver.firstName": input.bdiSignedFirstName ?? "",
+    "bdi_approver.lastName": input.bdiSignedLastName ?? "",
+    // \n กลายเป็นการขึ้นบรรทัดจริงใน Word (docxtemplater ตั้ง linebreaks: true)
+    // ตราจึงอยู่บรรทัดเหนือบรรทัดลงนามในช่องเดียวกันของตาราง
+    "bdi_approver.endorsement": input.bdiSignedAt ? `${ENDORSEMENT_TEXT}\n` : "",
+  };
+}
+
+/** ช่องของเวอร์ชันเอกสารที่กำลัง render — อ่านจากแถวเวอร์ชัน (ไม่เปลี่ยนหลังเผยแพร่) */
+export function documentValues(input: { documentVersionNumber: string | null; documentEffectiveAt: Date | null }): TemplateValues {
+  return {
+    "document.version": input.documentVersionNumber ?? "",
+    "document.effectiveDate": input.documentEffectiveAt ? thaiLongDate(input.documentEffectiveAt) : "",
+  };
+}
+
+/** บรรทัด "พิมพ์จากระบบโดย … เมื่อ …" — ช่องเดียวที่เปลี่ยนทุกครั้งที่เปิดเอกสารที่ลงนามแล้ว */
+export function printValues(input: { printedByName: string | null; printedAt: Date }): TemplateValues {
+  return {
     printedBy: input.printedByName ?? "",
     printedAt: thaiLongDate(input.printedAt),
     printedDateTime: thaiLongDateTime(input.printedAt),
   };
 }
+
+/** คีย์ที่ไม่ถูกแช่แข็งตอนลงนาม: บรรทัดพิมพ์ (ของคนที่เปิด) และช่องของเวอร์ชัน (มาจากแถวเวอร์ชันเสมอ) */
+export const UNFROZEN_VALUE_KEYS: ReadonlySet<string> = new Set([
+  "printedBy",
+  "printedAt",
+  "printedDateTime",
+  "document.version",
+  "document.effectiveDate",
+]);
 
 /** ที่อยู่หน่วยงานทั้งบรรทัด สำหรับเอกสารที่มีช่องที่อยู่ช่องเดียว */
 function organizationAddress(input: AgreementInput): string {

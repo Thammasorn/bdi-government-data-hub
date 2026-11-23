@@ -95,6 +95,7 @@ import {
   AGREEMENT_CODE,
   agreementVersion,
   agreementPdf,
+  snapshotAgreement,
   renderLegalDocument,
   renderPlaceholderDocuments,
 } from "../lib/organization-agreement.js";
@@ -1155,6 +1156,86 @@ export async function approvedAgreementRequest(organizationId: string) {
     orderBy: { approvedAt: "desc" },
   });
   return request ? toApiShape(request) : null;
+}
+
+/** ข้อมูลของคำขอลงทะเบียนใบหนึ่งในรูปที่เอกสารใช้ — สำหรับสคริปต์ `backfill:signed-document-values` */
+export async function agreementRequestById(requestId: string) {
+  const request = await prisma.organizationRegistrationRequest.findUnique({
+    where: { id: requestId },
+    include: { organization: true },
+  });
+  return request ? toApiShape(request) : null;
+}
+
+/**
+ * ข้อมูลที่เอกสารเวอร์ชันใหม่จะพิมพ์ **ณ ตอนนี้** สำหรับงานลงนามเวอร์ชันใหม่ (ORGANIZATION_LEGAL_APPROVAL)
+ *
+ * คำขอลงทะเบียนเป็นข้อมูล ณ ตอนลงทะเบียน — หลังจากนั้นหน่วยงานเปลี่ยนชื่อ ที่อยู่ และผู้มีอำนาจได้ เวอร์ชันใหม่ต้องพิมพ์ของปัจจุบัน:
+ * ข้อมูลหน่วยงานจากแถว organization (ที่ผู้ดูแลแก้ได้หลังเปิดใช้งาน) และผู้มีอำนาจจากบัญชีของคนที่ลงนาม
+ * (`approverAccountId`) หรือผู้มีอำนาจที่ยังใช้งานอยู่ของหน่วยงานเมื่อยังไม่มีใครลงนาม (ตัวอย่างในกล่องลงนาม)
+ * ค่าเหล่านี้ถูกเก็บตอนกดลงนาม (`legal.document_snapshot`) เปลี่ยนภายหลังก็ไม่กระทบเอกสารที่ลงนามแล้ว
+ */
+export async function currentAgreementRequest(organizationId: string, approverAccountId: string | null) {
+  const base = await approvedAgreementRequest(organizationId);
+  if (!base) return null;
+  const organization = await prisma.organization.findUnique({ where: { id: organizationId } });
+  if (!organization) return base;
+  const names = await resolveAddressNames(prisma, {
+    provinceCode: organization.provinceCode,
+    districtCode: organization.districtCode,
+    subDistrictCode: organization.subDistrictCode,
+  });
+  const approverRole = await roleIdByCode(prisma, ROLE_CODES.ORGANIZATION_APPROVER);
+  const approver = await prisma.userAccount.findFirst({
+    where: approverAccountId
+      ? { id: approverAccountId }
+      : {
+          status: UserAccountStatus.ACTIVE,
+          roleAssignments: { some: { roleId: approverRole, organizationId, ...activeAssignmentWhere() } },
+        },
+    orderBy: { activatedAt: "asc" },
+    select: {
+      prefixTh: true,
+      firstnameTh: true,
+      lastnameTh: true,
+      positionTh: true,
+      departmentTh: true,
+      email: true,
+      phoneNumber: true,
+      phoneNumberExtension: true,
+      cid: true,
+    },
+  });
+  return {
+    ...base,
+    organizationCode: organization.organizationCode,
+    name: organization.nameTh,
+    nameEn: organization.nameEn,
+    organizationType: organization.organizationType,
+    addressLine: organization.addressLine,
+    road: organization.road,
+    province: names.province,
+    district: names.district,
+    subdistrict: names.subdistrict,
+    postalCode: organization.postalCode,
+    phone: organization.phone,
+    phoneExtension: organization.phoneExtension,
+    email: organization.email,
+    websiteUrl: organization.websiteUrl,
+    ...(approver
+      ? {
+          signatoryPrefix: approver.prefixTh,
+          signatoryFirstName: approver.firstnameTh,
+          signatoryLastName: approver.lastnameTh,
+          signatoryPosition: approver.positionTh,
+          signatoryDepartment: approver.departmentTh,
+          signatoryEmail: approver.email,
+          signatoryPhone: approver.phoneNumber,
+          signatoryPhoneExtension: approver.phoneNumberExtension,
+          signatoryNationalId: approver.cid,
+        }
+      : {}),
+  };
 }
 
 async function findRequestByRequestOrOrganizationId(id: string) {
@@ -2708,6 +2789,14 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
             userAgent: req.get("user-agent") ?? null,
             createdBy: session.sub,
           },
+        });
+        // เก็บค่าของทุกช่องในเอกสาร ณ ตอนลงนาม — เปิดอ่านภายหลังได้เนื้อหาเดิม ยกเว้นบรรทัดพิมพ์
+        await snapshotAgreement(tx, {
+          subject: { subjectType: SUBJECT, subjectId: request.id },
+          reviewTaskId: task.id,
+          versionIds: signedVersionIds,
+          request: await toApiShape(request),
+          actorId: session.sub,
         });
 
         if (confirmationType === ConfirmationType.ORGANIZATION_APPROVAL) {

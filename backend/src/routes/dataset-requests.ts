@@ -88,6 +88,7 @@ import {
   datasetPdf,
   renderDatasetDocument,
   renderDatasetDocuments,
+  snapshotDatasetDocuments,
 } from "../lib/dataset-document.js";
 import { DocumentRenderError } from "../lib/document-render.js";
 import { captureError } from "../lib/error-capture.js";
@@ -1352,6 +1353,12 @@ datasetRequestRouter.post("/:id/generate-form", async (req, res) => {
 });
 
 /** ข้อมูลของคำขอในรูปที่ตัวสร้างเอกสารรับ */
+/** ข้อมูลของคำขอใบหนึ่งในรูปที่เอกสาร A4 ใช้ — สำหรับสคริปต์ `backfill:signed-document-values` */
+export async function datasetDocumentRequestById(requestId: string) {
+  const request = await prisma.datasetRegistrationRequest.findUnique({ where: { id: requestId }, include: requestInclude });
+  return request ? datasetDocumentRequestOf(request) : null;
+}
+
 function datasetDocumentRequestOf(request: RequestRow) {
   const metadata = fromMetadataRow(request.metadata);
   return {
@@ -2161,6 +2168,13 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
             userAgent: req.get("user-agent") ?? null,
             createdBy: session.sub,
           },
+        });
+        // เก็บค่าของทุกช่องในเอกสาร ณ ตอนลงนาม — เปิดอ่านภายหลังได้เนื้อหาเดิม ยกเว้นบรรทัดพิมพ์
+        await snapshotDatasetDocuments(tx, {
+          request: datasetDocumentRequestOf(request),
+          reviewTaskId: task.id,
+          versionIds: signedVersionIds,
+          actorId: session.sub,
         });
 
         if (confirmationType === ConfirmationType.ORGANIZATION_APPROVAL) {
