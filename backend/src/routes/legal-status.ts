@@ -25,6 +25,7 @@ import { z } from "zod";
 import { prisma } from "../db.js";
 import { Router } from "../lib/async-route.js";
 import { activeAttachment, readAttachment, sendRenderedPdf } from "../lib/attachment.js";
+import { clientIp } from "../lib/context.js";
 import { assertKnownPlaceholders } from "../lib/document-render.js";
 import { templateDocx, variableScopeOf } from "../lib/legal.js";
 import {
@@ -43,7 +44,7 @@ import {
 } from "../lib/legal-reacceptance.js";
 import { agreementPdf } from "../lib/organization-agreement.js";
 import { accountNameTh } from "../lib/person-name.js";
-import { ROLE_CODES } from "../lib/system.js";
+import { BDI_ORGANIZATION_ID, ROLE_CODES } from "../lib/system.js";
 import { WorkflowError } from "../lib/workflow.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import { approvedAgreementRequest } from "./organizations.js";
@@ -82,7 +83,7 @@ function workflowError(error: unknown, res: { status: (code: number) => { json: 
 }
 
 const pageQuery = {
-  page: z.coerce.number().int().min(1).optional().default(1),
+  page: z.coerce.number().int().min(1).max(100_000).optional().default(1),
   pageSize: z.coerce.number().int().min(1).max(100).optional().default(20),
 };
 
@@ -149,7 +150,8 @@ legalStatusRouter.get("/options", async (req, res) => {
     }),
     scope.all
       ? prisma.organization.findMany({
-          where: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.SUSPENDED] } },
+          // BDI เองไม่มีเอกสารให้ลงนาม และ id คงที่ของมันไม่ใช่ UUID ตาม RFC — เลือกแล้วตัวกรองตอบ 400 ทั้งรายการ
+          where: { id: { not: BDI_ORGANIZATION_ID }, status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.SUSPENDED] } },
           orderBy: { nameTh: "asc" },
           select: { id: true, nameTh: true },
         })
@@ -510,6 +512,16 @@ const signatureSchema = z.object({
   confirmationText: z.string().trim().min(1).max(2000),
 });
 
+/**
+ * เวลาที่ติ๊ก "อ่านครบแล้ว" มาจากเบราว์เซอร์ — รับเฉพาะค่าที่ไม่อยู่ในอนาคตและไม่เก่ากว่าหนึ่งวัน นอกนั้นใช้เวลาของ server
+ * (ค่านี้กลายเป็น `legal_acceptance.accepted_at` ซึ่งเป็นหลักฐาน จึงไม่ควรเป็นปี 1970 หรือ 2099 ตามที่ผู้เรียกส่งมา)
+ */
+function attestedAtOf(raw: string | undefined): Date {
+  const now = Date.now();
+  const claimed = raw ? new Date(raw).getTime() : Number.NaN;
+  return Number.isFinite(claimed) && claimed <= now + 60_000 && claimed >= now - 86_400_000 ? new Date(Math.min(claimed, now)) : new Date(now);
+}
+
 /** ยืนยันว่าผู้ลงนามเห็นเวอร์ชันเดียวกับที่งานนี้ต้องการ — กันการลงนามบนหน้าที่เปิดค้างไว้ก่อนมีเวอร์ชันใหม่ */
 async function acknowledgedVersion(approvalIdValue: string, acknowledged: string[]): Promise<boolean> {
   const approval = await prisma.organizationLegalApproval.findUnique({
@@ -536,8 +548,8 @@ legalStatusRouter.post("/approvals/:id/sign", requireRole(ROLE_CODES.ORGANIZATIO
       userAccountId: req.session!.sub,
       confirmationText: body.data.confirmationText,
       attestationText: body.data.attestationText,
-      attestedAt: new Date(body.data.acknowledgements[0]?.attestedAt ?? Date.now()),
-      ipAddress: req.ip ?? null,
+      attestedAt: attestedAtOf(body.data.acknowledgements[0]?.attestedAt),
+      ipAddress: clientIp(req),
       userAgent: req.get("user-agent") ?? null,
     });
     res.json(result);
@@ -563,7 +575,7 @@ legalStatusRouter.post("/approvals/:id/approve", requireRole(ROLE_CODES.BDI_FINA
       approvalId: params.data.id,
       userAccountId: req.session!.sub,
       confirmationText: body.data.confirmationText,
-      ipAddress: req.ip ?? null,
+      ipAddress: clientIp(req),
       userAgent: req.get("user-agent") ?? null,
     });
     res.json(result);
@@ -588,8 +600,8 @@ legalStatusRouter.post("/join", requireRole(ROLE_CODES.ORGANIZATION_APPROVER), a
       acknowledgedVersionId: body.data.acknowledgements[0]?.versionId ?? "",
       confirmationText: body.data.confirmationText,
       attestationText: body.data.attestationText,
-      attestedAt: new Date(body.data.acknowledgements[0]?.attestedAt ?? Date.now()),
-      ipAddress: req.ip ?? null,
+      attestedAt: attestedAtOf(body.data.acknowledgements[0]?.attestedAt),
+      ipAddress: clientIp(req),
       userAgent: req.get("user-agent") ?? null,
     });
     res.status(201).json(result);
@@ -606,8 +618,13 @@ legalStatusRouter.get("/:organizationId/:documentId/join-file", async (req, res)
     res.status(404).json({ error: "not_found" });
     return;
   }
+  // เฉพาะเอกสาร optional ของคำขอลงทะเบียนที่ยังใช้งาน — ทางนี้มีไว้ให้อ่านก่อนขอเข้าร่วม ไม่ใช่ทางอ่านเอกสารฉบับใดก็ได้ด้วย id
   const latest = await prisma.legalDocumentVersion.findFirst({
-    where: { legalDocumentId: params.data.documentId, status: "PUBLISHED" },
+    where: {
+      legalDocumentId: params.data.documentId,
+      status: "PUBLISHED",
+      legalDocument: { applicationScope: "ORGANIZATION_REGISTRATION", status: "ACTIVE", isRequired: false },
+    },
     orderBy: { versionNumber: "desc" },
     select: {
       id: true,

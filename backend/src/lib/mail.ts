@@ -42,6 +42,12 @@ function getTransporter(): Transporter | null {
       port: env.smtp.port,
       secure: env.smtp.secure,
       auth: { user: env.smtp.user, pass: env.smtp.pass },
+      // worker ส่งทีละฉบับ — เซิร์ฟเวอร์ที่รับการเชื่อมต่อแล้วเงียบเคยถ่วงทุกฉบับในคิวเป็นนาที (ค่าตั้งต้นของ nodemailer
+      // คือ 2 นาทีตอนเชื่อมต่อ และ 10 นาทีต่อช่วงเงียบ) OTP ที่รออยู่ข้างหลังจึงหมดอายุ (bug scan ข้อ 63)
+      // ความล้มเหลวจากเพดานนี้เป็นแบบลองใหม่ได้ (`classifyDeliveryError()`) ไม่ใช่ DEAD_LETTER
+      connectionTimeout: 20_000,
+      greetingTimeout: 20_000,
+      socketTimeout: 30_000,
     });
   }
   return transporter;

@@ -126,7 +126,11 @@ export function LegalHistoryDialog({
                       <StatusPill meta={APPROVAL_STATUS_META[h.status]} />
                     </td>
                     <td className="w-px whitespace-nowrap px-4 py-3 text-right">
-                      <Button size="sm" variant="secondary" onClick={() => router.push(hrefOf(h))}>
+                      <Button size="sm" variant="secondary" onClick={() => {
+                          // ปิดกล่องก่อนไป — ปลายทางอาจเป็นหน้าเดียวกับที่กล่องนี้เปิดทับอยู่ ไม่ปิดจะดูเหมือนกดแล้วไม่เกิดอะไร
+                          onClose();
+                          router.push(hrefOf(h));
+                        }}>
                         ดูรายละเอียด
                       </Button>
                     </td>

@@ -234,6 +234,12 @@ function OtpStep({
         // ทุก role มีหน้าแรกที่ `/` แล้ว รวมถึงผู้ประสานงานของ BDI ที่เคยถูกส่งไปตารางคิวตรง ๆ
         router.push(next ?? "/");
       } catch (err) {
+        // กรอกผิดครบจำนวนแล้ว รหัสนี้ใช้ไม่ได้อีกและขอใหม่ก็ไม่ได้ — พากลับไปขั้นรหัสผ่าน ไม่ทิ้งไว้กับช่องที่กดอะไรไม่ได้
+        if (err instanceof ApiError && err.code === "otp_locked") {
+          show({ tone: "error", title: "กรอกรหัสผิดเกินจำนวนที่กำหนด", detail: err.message });
+          onBack();
+          return;
+        }
         setError(err instanceof ApiError ? err.message : "ยืนยันไม่สำเร็จ");
         setCode("");
         setSubmitting(false);
@@ -255,6 +261,12 @@ function OtpStep({
       setError(null);
       show({ tone: "success", title: "ส่งรหัสใหม่แล้ว" });
     } catch (err) {
+      // ไม่มีรหัสที่ค้างอยู่แล้ว (กรอกผิดครบจำนวน หรือหมดอายุไปนาน) — ต้องผ่านขั้นรหัสผ่านใหม่ พาไปเลยแทนที่จะบอกว่า "ส่งไม่สำเร็จ"
+      if (err instanceof ApiError && err.code === "no_pending") {
+        show({ tone: "error", title: "ต้องเข้าสู่ระบบใหม่", detail: err.message });
+        onBack();
+        return;
+      }
       show({
         tone: "error",
         title: "ส่งรหัสไม่สำเร็จ",

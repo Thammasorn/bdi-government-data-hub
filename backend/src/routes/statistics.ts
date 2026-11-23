@@ -70,7 +70,8 @@ statisticsRouter.get("/organizations.csv", async (req, res) => {
   const parsed = listQuery.safeParse(req.query);
   const q = parsed.success ? parsed.data.q : "";
   const sort = parseOrganizationSort(parsed.success ? parsed.data.sort : undefined);
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  // วันที่ตามเวลาไทย — `toISOString()` เป็น UTC ไฟล์ที่ดาวน์โหลดก่อน 07:00 จึงได้ชื่อเป็นวันก่อนหน้า
+  const stamp = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date()).replace(/-/g, "");
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="organization-datasets-${stamp}.csv"`);
   res.setHeader("Cache-Control", "no-store");

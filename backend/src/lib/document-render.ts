@@ -538,6 +538,9 @@ export function fillTemplate(docx: Buffer, values: TemplateValues, options: Fill
       linebreaks: true,
       paragraphLoop: true,
       nullGetter: () => "",
+      // อักขระควบคุมที่ XML ไม่รับ (เช่น vertical tab ที่ติดมากับข้อความที่วางจาก Word/PDF) — ตัดทิ้งแทนที่จะโยน error
+      // ที่บอกผู้กรอกว่า "เอกสารต้นแบบมีรูปแบบ placeholder ที่ผิด" ทั้งที่ต้นเหตุคือค่าที่กรอก (bug scan ข้อ 47)
+      stripInvalidXMLChars: true,
     });
     doc.render(filled);
   } catch (err) {

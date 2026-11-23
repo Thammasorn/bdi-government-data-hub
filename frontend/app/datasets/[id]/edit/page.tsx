@@ -167,6 +167,14 @@ export default function EditDatasetRequestPage() {
   /** ช่องที่ผู้ใช้เข้าไปแล้วออกมา — ก่อนนั้นไม่เตือน ไม่งั้นขอบแดงขึ้นระหว่างพิมพ์ตัวแรก */
   const [touched, setTouched] = useState<Partial<Record<FormField, boolean>>>({});
   const [loading, setLoading] = useState(true);
+  /**
+   * โหลดคำขอไม่สำเร็จ — ห้ามแสดงฟอร์ม
+   *
+   * เดิมโหลดพลาดครั้งเดียว (502 ระหว่าง deploy, เน็ตสะดุด) หน้านี้ขึ้นฟอร์มเปล่าที่กรอกได้ กด "บันทึกแบบร่าง" แล้วส่ง null
+   * ของทุกช่องไปทับ ร่างทั้งใบหาย (bug scan ข้อ 5) ฟอร์มจึงขึ้นได้เฉพาะเมื่อมีข้อมูลของคำขอจริงอยู่ในมือ
+   */
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   /** ตัวเลือกมาจาก /api/dataset-choices แล้ว ไม่ได้อยู่ในบันเดิลของหน้านี้ */
   const { choices, loaded: choicesLoaded } = useDatasetChoices();
   const [saving, setSaving] = useState(false);
@@ -186,9 +194,17 @@ export default function EditDatasetRequestPage() {
     // ยังไม่ล็อกอิน = API ตอบได้แค่ 401 แล้วฟอร์มจะขึ้นมาเปล่า ๆ
     // useRequireAuth พาไป /login?next=<หน้านี้> ให้แล้ว
     if (!ready) return;
+    setLoading(true);
+    setLoadFailed(false);
     api
       .get<{ request: DatasetRequest }>(`/api/dataset-requests/${id}`)
       .then(({ request }) => {
+        // แก้ได้เฉพาะฉบับร่างและคำขอที่ถูกส่งกลับ — คำขอที่นำส่ง อนุมัติ หรือยกเลิกแล้วเปิดฟอร์มมาก็บันทึกไม่ได้ (409 ทุกครั้ง)
+        if (request.status !== "DRAFT" && request.status !== "RETURNED") {
+          show({ tone: "info", title: "คำขอนี้แก้ไขไม่ได้แล้ว", detail: "แก้ไขได้เฉพาะฉบับร่างและคำขอที่ถูกส่งกลับให้แก้ไข" });
+          router.replace(`/datasets/${request.id}`);
+          return;
+        }
         // หน่วยงานถูกระงับหรือยุติ — PATCH / นำส่งตอบ 409 อยู่แล้ว พาไปหน้ารายละเอียดที่มี banner แทนฟอร์มที่บันทึกไม่ได้
         // หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ — บันทึก/นำส่งตอบ 409 อยู่แล้ว ไม่เปิดฟอร์มให้กรอกเสียเปล่า
         if (isLegalLocked(user?.organization)) {
@@ -230,9 +246,14 @@ export default function EditDatasetRequestPage() {
         setDictionary(find("DATA_DICTIONARY"));
         setExample(find("EXAMPLE_DATA"));
       })
-      .catch(() => show({ tone: "error", title: "โหลดข้อมูลไม่สำเร็จ" }))
+      .catch(() => {
+        setLoadFailed(true);
+        show({ tone: "error", title: "โหลดข้อมูลไม่สำเร็จ" });
+      })
       .finally(() => setLoading(false));
-  }, [id, show, ready, router]);
+    // `user` ไม่อยู่ใน deps โดยตั้งใจ — โหลดคำขอใหม่เมื่อ session ถูกอ่านซ้ำจะล้างสิ่งที่ผู้ใช้กำลังพิมพ์
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, show, ready, router, reloadKey]);
 
   /**
    * ทุกการเปลี่ยนค่าเดินผ่าน applyRules() — เลือกหมวดหมู่ "ข้อมูลสาธารณะ" แล้วระดับชั้น
@@ -476,6 +497,21 @@ export default function EditDatasetRequestPage() {
    * ฟอร์มที่ขึ้นมาก่อนตัวเลือกมาถึงจึงเป็นฟอร์มที่ทุก dropdown กดไม่ได้อยู่ครู่หนึ่ง
    */
   if (loading || !choicesLoaded) return <Spinner />;
+  if (loadFailed) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 py-16 text-center sm:px-6">
+        <h1 className="text-[22px] font-semibold text-navy-800">โหลดคำขอไม่สำเร็จ</h1>
+        <p className="mt-3 text-[15px] leading-relaxed text-ink-muted">
+          ระบบยังไม่ได้เปิดแบบฟอร์ม เพื่อไม่ให้ข้อมูลที่บันทึกไว้ถูกเขียนทับด้วยฟอร์มเปล่า กรุณาลองโหลดอีกครั้ง
+        </p>
+        <div className="mt-6 flex justify-center">
+          <Button type="button" onClick={() => setReloadKey((k) => k + 1)}>
+            ลองโหลดอีกครั้ง
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10 sm:px-6">

@@ -787,6 +787,39 @@ adminRegistrationRouter.put("/datasets/:id", async (req, res) => {
 
   const previous = fromMetadataRow(before.metadata);
   const values = mergeMetadata(previous, input);
+
+  /**
+   * `mergeMetadata()` ใช้กฎเดียวกับฟอร์ม: ค่าที่เงื่อนไขของชีท conditions ไม่ยอมให้ถูกล้างเป็น null **เงียบ ๆ**
+   * ซึ่งถูกสำหรับฟอร์ม (เปลี่ยนหมวดแล้วระดับชั้นเดิมใช้ไม่ได้) แต่ที่นี่ผู้ดูแลระบบเลือกค่าจากรายการเต็มโดยไม่มีกฎกรอง
+   * เลือกระดับชั้นข้อมูลที่หมวดนั้นไม่มี ค่าถูกล้าง สัญญาอนุญาตถูกล้างตาม แล้วตอบ 200 "บันทึกแล้ว" — ทำได้กับคำขอที่
+   * ลงนามไปแล้วด้วย (bug scan ข้อ 52) ค่าที่ส่งมาแล้วไม่ถูกเก็บจึงตอบ 400 บอกช่อง ไม่บันทึกอะไร
+   * ส่วนช่องอื่นที่ถูกล้างตามเพราะกฎ (ไม่ได้ส่งมา) บอกไว้ใน `warnings`
+   */
+  const isBlank = (v: unknown) => v === null || v === undefined || v === "";
+  // ค่าที่เลือกได้หลายข้อเก็บคั่นด้วย "," และถูกจัดลำดับ/ตัดซ้ำตอน normalise — เทียบเป็นชุด ไม่เทียบลำดับ
+  const comparable = (v: unknown) =>
+    typeof v === "string"
+      ? [...new Set(v.split(",").map((part) => part.trim()).filter(Boolean))].sort().join(",")
+      : JSON.stringify(v ?? null);
+  const refused: Record<string, string> = {};
+  const clearedByRules: string[] = [];
+  for (const key of Object.keys(values) as Array<keyof typeof values>) {
+    const sent = (input as Record<string, unknown>)[key];
+    // ถูกล้าง หรือถูกบังคับเป็นค่าอื่น (เช่นหมวดที่กำหนดระดับชั้นข้อมูลตายตัว) — ทั้งสองแบบคือ "ส่งมาแล้วไม่ได้ค่านั้น"
+    if (sent !== undefined && !isBlank(sent) && comparable(values[key]) !== comparable(sent)) {
+      refused[key] = "ค่านี้ใช้กับคำขอนี้ไม่ได้ตามเงื่อนไขของแบบฟอร์ม (ขึ้นกับคำตอบของช่องอื่น) จึงไม่ได้บันทึก";
+    } else if (sent === undefined && !isBlank(previous[key]) && isBlank(values[key])) {
+      clearedByRules.push(key);
+    }
+  }
+  if (Object.keys(refused).length > 0) {
+    res.status(400).json({
+      error: "validation",
+      message: "บางช่องใช้กับคำขอนี้ไม่ได้ตามเงื่อนไขของแบบฟอร์ม ไม่มีการบันทึก",
+      fields: refused,
+    });
+    return;
+  }
   const { columns, extra } = toMetadataColumns(values, before.metadata?.additionalMetadataJson);
 
   const after = await prisma.$transaction(async (tx) => {
@@ -837,6 +870,11 @@ adminRegistrationRouter.put("/datasets/:id", async (req, res) => {
   });
 
   const warnings: string[] = [];
+  if (clearedByRules.length > 0) {
+    warnings.push(
+      `ช่อง ${clearedByRules.join(", ")} ถูกล้างค่าตามเงื่อนไขของแบบฟอร์ม เพราะค่าเดิมใช้กับคำตอบชุดใหม่ไม่ได้ — ตรวจและกรอกใหม่ถ้าจำเป็น`,
+    );
+  }
   if (before.status === RequestStatus.APPROVED) {
     warnings.push(
       "คำขอนี้อนุมัติไปแล้ว ค่าที่เพิ่งแก้จึงอยู่แค่ใน snapshot ของคำขอ " +
@@ -1153,6 +1191,12 @@ adminRegistrationRouter.delete("/datasets/:id", async (req, res) => {
         storageKey: true,
         originalFileName: true,
       },
+    });
+
+    // ชุดเอกสารที่คำขอนี้ถือไว้ — polymorphic ไม่มี FK จึงไม่ตามไปเอง ถ้าเหลือค้าง เวอร์ชันเอกสารนั้นจะลบไม่ได้ตลอดไป
+    // ("ยังมีคำขอที่ใช้เอกสารเวอร์ชันนี้อยู่" โดยที่รายการคำขอว่างเปล่า — bug scan ข้อ 59)
+    await tx.requestDocumentSnapshot.deleteMany({
+      where: { subjectType: SubjectType.DATASET_REGISTRATION_REQUEST, subjectId: request.id },
     });
 
     // 1 — legal_acceptance ต้องไปก่อน review_task (FK Restrict)

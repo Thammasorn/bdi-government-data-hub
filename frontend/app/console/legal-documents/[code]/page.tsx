@@ -16,8 +16,8 @@ import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
 import { adminErrorView, type AdminErrorView } from "@/lib/admin-errors";
-import { api } from "@/lib/api";
-import {
+import { ApiError, api } from "@/lib/api";
+import { type ReacceptanceSummary,
   ACTIVE_META,
   INACTIVE_META,
   SCOPE_TITLES,
@@ -452,6 +452,33 @@ function VersionHistory({
     `/api/admin/legal-documents/${doc.code}/versions?page=${page}&pageSize=${pageSize}`,
   );
   const [activating, setActivating] = useState<LegalVersionRow | null>(null);
+  /** ผลของการเริ่มงานลงนาม — บอกจำนวนที่ไม่สำเร็จด้วย ไม่ใช่แค่จำนวนที่สำเร็จ (bug scan ข้อ 39) */
+  const showReacceptance = (title: string, summary: ReacceptanceSummary | null) => {
+    if (!summary) {
+      show({ tone: "success", title });
+      return;
+    }
+    const failed = (summary.failed ?? 0) + (summary.registrationsFailed ?? 0);
+    show({
+      tone: failed > 0 ? "error" : "success",
+      title,
+      detail:
+        `ส่งให้หน่วยงานลงนาม ${summary.organizations} หน่วยงาน` +
+        (summary.registrationsReopened > 0 ? ` · คำขอลงทะเบียนที่ต้องอนุมัติใหม่ ${summary.registrationsReopened} คำขอ` : "") +
+        (failed > 0 ? ` · ไม่สำเร็จ ${failed} รายการ — กด "ส่งให้หน่วยงานลงนามอีกครั้ง" ที่แถวของเวอร์ชันนี้` : ""),
+    });
+  };
+  const restartReacceptance = async (v: LegalVersionRow) => {
+    try {
+      const res = await api.post<{ reacceptance: ReacceptanceSummary }>(
+        `/api/admin/legal-documents/${doc.code}/versions/${v.id}/reacceptance`,
+      );
+      showReacceptance(`ตรวจงานลงนามของ Version ${v.displayVersionNumber} แล้ว`, res.reacceptance);
+      refresh();
+    } catch (err) {
+      show({ tone: "error", title: "เริ่มงานลงนามไม่สำเร็จ", detail: err instanceof ApiError ? err.message : undefined });
+    }
+  };
   const [deleting, setDeleting] = useState<LegalVersionRow | null>(null);
   const { show } = useToast();
 
@@ -516,6 +543,16 @@ function VersionHistory({
                           ใช้เวอร์ชันนี้
                         </button>
                       ) : null}
+                      {v.status === "PUBLISHED" && doc.scope === "ORGANIZATION_REGISTRATION" ? (
+                        <button
+                          type="button"
+                          title="ใช้เมื่อการเผยแพร่หยุดกลางทาง — หน่วยงานที่มีงานลงนามของเวอร์ชันนี้แล้วจะไม่ถูกแตะซ้ำ"
+                          onClick={() => void restartReacceptance(v)}
+                          className="rounded-full px-2.5 py-1 text-[13px] font-medium text-navy-700 hover:bg-navy-50"
+                        >
+                          ส่งให้หน่วยงานลงนามอีกครั้ง
+                        </button>
+                      ) : null}
                       {/* ไม่มี "เผยแพร่อีกครั้ง" — ประวัติดูได้อย่างเดียว เวอร์ชันที่ถูกแทนที่นำกลับมาใช้ไม่ได้ (BDI ตัดฟีเจอร์ย้อนเวอร์ชันออก 2026-11-22) */}
                       <DeleteButton
                         small
@@ -563,14 +600,19 @@ function VersionHistory({
         open={activating !== null}
         onClose={() => setActivating(null)}
         title={activating ? `ใช้ Version ${activating.displayVersionNumber} ของ ${doc.code}` : ""}
+        description={
+          doc.scope === "ORGANIZATION_REGISTRATION"
+            ? "หน่วยงานที่ลงนามเอกสารนี้ไว้จะทำรายการชุดข้อมูลไม่ได้ จนกว่าผู้มีอำนาจอนุมัติของหน่วยงานจะลงนามเวอร์ชันนี้และ BDI อนุมัติ คำขอลงทะเบียนที่รออนุมัติอยู่จะได้เอกสารชุดใหม่"
+            : undefined
+        }
         confirmLabel="ใช้เวอร์ชันนี้"
         reason={false}
         onConfirm={async () => {
           if (!activating) return;
-          const res = await api.post<{ message: string }>(
+          const res = await api.post<{ message: string; reacceptance: ReacceptanceSummary | null }>(
             `/api/admin/legal-documents/${doc.code}/versions/${activating.id}/activate`,
           );
-          show({ tone: "success", title: res.message });
+          showReacceptance(res.message, res.reacceptance);
           refresh();
         }}
       />

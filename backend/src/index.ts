@@ -6,6 +6,7 @@ import { MulterError } from "multer";
 
 import { prisma } from "./db.js";
 import { env } from "./env.js";
+import { refuseForeignOrigin } from "./middleware/auth.js";
 import { flushAdminAccessSummaries, markLogApiRequest, recordAdminAccess } from "./lib/admin-access.js";
 import { adminTokenLooksWeak } from "./lib/auth.js";
 import { DocumentRenderError } from "./lib/document-render.js";
@@ -183,6 +184,7 @@ app.use("/api/admin", recordAdminAccess);
 app.use("/api/client-errors", clientErrorRouter);
 app.use(parseJsonBody);
 app.use(cookieParser());
+app.use(refuseForeignOrigin);
 
 app.get("/", (_req, res) => {
   // release = SHA ที่ build image นี้ (dev: `dev`) — บอกได้จากภายนอกว่ากำลังรันรุ่นไหนอยู่ ดู env.ts
@@ -305,6 +307,18 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
    * เก็บลง log store เป็น warning (ไม่มี body เพราะมันไม่ถืออะไรไว้ และไม่พิมพ์ — ผู้เรียกยิงถี่ได้เท่าที่ต้องการ)
    * ให้เห็นว่ามีคนส่ง JSON เสียมาบ่อยแค่ไหน แยก issue ตาม status
    */
+  /**
+   * path parameter ที่ถอดรหัส % ไม่ได้ (`/api/public-documents/%E0%A4%A/file`) — Express โยน URIError ที่ยกข้อความดิบมาไว้ใน message
+   *
+   * เดิมไม่มีสาขานี้ จึงตกไปตอบ 500 และถูกเก็บเป็น error ของ server โดย fingerprint มีข้อความของผู้เรียกปนอยู่ —
+   * ข้อความต่างกันหนึ่งแบบได้ issue ใหม่หนึ่งใบ (ไม่เคยถูกลบ) และหัวเรื่องของมันไปอยู่ในอีเมลแจ้งเตือน ทั้งที่ไม่ต้อง login
+   * (bug scan ข้อ 51) ตอบ 400 และไม่เก็บ — ไม่มีอะไรในนั้นที่เป็นความผิดพลาดของเรา
+   */
+  if (err instanceof URIError) {
+    res.status(400).json({ error: "validation", message: "ที่อยู่ของคำขอไม่ถูกต้อง" });
+    return;
+  }
+
   if (err instanceof RequestBodyError) {
     captureError(err, {
       req,

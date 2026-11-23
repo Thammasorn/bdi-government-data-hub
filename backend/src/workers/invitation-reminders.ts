@@ -77,7 +77,10 @@ async function tick(prisma: PrismaClient): Promise<void> {
          SELECT k2.id
            FROM iam.activation_key k2
            JOIN organization.organization o ON o.id = k2.organization_id
+           JOIN iam.user_account u ON u.id = k2.user_account_id
           WHERE k2.status = 'ISSUED'
+            -- บัญชีที่ถูกระงับใช้ลิงก์คำเชิญไม่ได้ทุกขั้น จึงไม่เตือน (ปล่อยไว้ไม่จอง — คืนสถานะก่อนหมดอายุยังได้เตือน)
+            AND u.status::text <> 'SUSPENDED'
             AND k2.reminded_at IS NULL
             AND k2.expires_at > now()
             AND k2.expires_at <= now() + make_interval(days => ${days}::int)

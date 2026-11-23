@@ -1248,6 +1248,15 @@ adminLegalDocumentRouter.post("/legal-documents/:code/versions/:versionId/activa
     await lockScope(tx, version.legalDocument.applicationScope);
     return activateVersion(tx, version.id, adminActorId());
   });
+  /**
+   * เอกสารของคำขอลงทะเบียนต้องลงนามซ้ำทุกครั้งที่เผยแพร่ — ตัดสินจากหมวดของเอกสาร ไม่ใช่ค่าที่ฉบับร่างเก็บไว้
+   * ฉบับร่างที่อัปโหลดก่อนมีฟีเจอร์นี้เก็บ `requires_reacceptance = false` (ค่าเริ่มต้นของคอลัมน์) ถ้าเชื่อค่านั้น
+   * การกด "ใช้เวอร์ชันนี้" จะเผยแพร่โดยไม่ล็อกใครและไม่เปิดงานลงนามเลย (bug scan ข้อ 53)
+   */
+  const needsReacceptance = version.legalDocument.applicationScope === "ORGANIZATION_REGISTRATION";
+  if (needsReacceptance && !activated.requiresReacceptance) {
+    await prisma.legalDocumentVersion.update({ where: { id: activated.id }, data: { requiresReacceptance: true } });
+  }
 
   await logAudit({
     action: AuditAction.LEGAL_DOCUMENT_CHANGED,
@@ -1267,8 +1276,44 @@ adminLegalDocumentRouter.post("/legal-documents/:code/versions/:versionId/activa
     versionId: activated.id,
     versionNumber: activated.versionNumber,
     message: `ใช้ Version ${activated.displayVersionNumber} แล้ว`,
-    reacceptance: activated.requiresReacceptance ? await startReacceptance({ versionId: activated.id, actorId: adminActorId() }) : null,
+    reacceptance: needsReacceptance ? await startReacceptance({ versionId: activated.id, actorId: adminActorId() }) : null,
   });
+});
+
+/**
+ * เริ่มงานลงนามของเวอร์ชันที่เผยแพร่อยู่อีกครั้ง — สำหรับคำสั่งเผยแพร่ที่ล้มกลางทาง (bug scan ข้อ 39)
+ *
+ * การเผยแพร่ commit เวอร์ชันก่อน แล้วไล่เปิดงานทีละหน่วยงานในคำขอเดียวกัน backend ถูก restart หรือฐานข้อมูลสะดุดกลางทาง
+ * หน่วยงานที่เหลือจึงไม่ถูกล็อกและไม่ถูกขอให้ลงนาม และเดิมไม่มีทางสั่งซ้ำ (`activate` ตอบ already_current)
+ * `startReacceptance()` รันซ้ำได้ผลเดิม: หน่วยงานที่มีงานของเวอร์ชันนี้แล้วถูกข้าม คำขอลงทะเบียนที่ได้ชุดเอกสารนี้แล้วไม่ถูกแตะ
+ */
+adminLegalDocumentRouter.post("/legal-documents/:code/versions/:versionId/reacceptance", async (req, res) => {
+  const code = String(req.params.code ?? "").toUpperCase();
+  const version = await legalVersionOf(code, String(req.params.versionId));
+  if (!version) {
+    res.status(404).json({ error: "not_found", message: "ไม่พบเวอร์ชันนี้ของเอกสาร" });
+    return;
+  }
+  if (version.status !== LegalDocumentVersionStatus.PUBLISHED) {
+    res.status(409).json({ error: "not_published", message: "เริ่มงานลงนามได้เฉพาะเวอร์ชันที่เผยแพร่อยู่" });
+    return;
+  }
+  if (version.legalDocument.applicationScope !== "ORGANIZATION_REGISTRATION") {
+    res.status(409).json({ error: "no_reacceptance", message: "เอกสารนี้ไม่ต้องให้หน่วยงานลงนามซ้ำ" });
+    return;
+  }
+  await prisma.legalDocumentVersion.updateMany({
+    where: { id: version.id, requiresReacceptance: false },
+    data: { requiresReacceptance: true },
+  });
+  const reacceptance = await startReacceptance({ versionId: version.id, actorId: adminActorId() });
+  await logAudit({
+    action: AuditAction.LEGAL_DOCUMENT_CHANGED,
+    subjectType: AuditSubject.LEGAL_DOCUMENT,
+    subjectId: version.legalDocument.id,
+    metadata: { operation: "REACCEPTANCE_RESTARTED", document_code: code, version_id: version.id, ...reacceptance },
+  });
+  res.json({ documentCode: code, versionId: version.id, reacceptance });
 });
 
 /**

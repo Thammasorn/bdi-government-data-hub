@@ -208,10 +208,51 @@ export function useRequestList<T>({ endpoint, itemsKey, hasQueue }: Options) {
     return () => clearTimeout(timer);
   }, [endpoint, itemsKey, stage, legacyFilter, query, advisory, tab, sort, page, pageSize, show, refreshTick]);
 
+  /**
+   * URL เปลี่ยนโดยที่ฮุกนี้ไม่ได้เขียนเอง — ปุ่ม back/forward ของเบราว์เซอร์ หรือลิงก์มาที่หน้าเดิมด้วยตัวกรองอื่น
+   * (ตัวเลขในหน้าสถิติ, การ์ดหน้าแรก, เมนู) อ่านค่าจาก URL ใหม่ทั้งชุด
+   *
+   * เดิม URL ถูกอ่านครั้งเดียวตอน mount ทั้งที่การเปลี่ยนหน้าและสลับแท็บถูก push ลง history "ให้กด back ได้" —
+   * กด back แล้วแถบที่อยู่เปลี่ยนแต่ตารางไม่เปลี่ยน และตัวกรองถัดไปเขียน URL ทับจากค่าที่ค้างอยู่ (bug scan ข้อ 67)
+   */
+  const lastWritten = useRef<string | null>(null);
+  const urlQuery = params.toString();
+  useEffect(() => {
+    if (lastWritten.current === null || urlQuery === lastWritten.current) {
+      lastWritten.current = urlQuery;
+      return;
+    }
+    lastWritten.current = urlQuery;
+    const url = new URLSearchParams(urlQuery);
+    const rawStage = url.get("stage");
+    const rawStatus = url.get("status");
+    setLegacyFilter(
+      rawStage?.includes(",") ? { key: "stage", value: rawStage } : rawStatus ? { key: "status", value: rawStatus } : null,
+    );
+    setStageState(rawStage && !rawStage.includes(",") ? rawStage : null);
+    const explicit = url.get("tab");
+    setTabState(
+      explicit === "all" || explicit === "mine" ? explicit : rawStage || rawStatus ? "all" : hasQueue ? "mine" : "all",
+    );
+    const rawSort = url.get("sort");
+    setSortState(SORT_ORDERS.includes(rawSort as SortOrder) ? (rawSort as SortOrder) : "date_desc");
+    setPage(Math.max(1, Number(url.get("page")) || 1));
+    const rawSize = Number(url.get("pageSize"));
+    setPageSizeState(PAGE_SIZES.includes(rawSize) ? rawSize : DEFAULT_PAGE_SIZE);
+    setQueryState(url.get("q") ?? "");
+    const rawAdvisory = url.get("advisory");
+    setAdvisoryState(
+      ADVISORY_VALUES.includes(rawAdvisory as AdvisoryFilterValue) ? (rawAdvisory as AdvisoryFilterValue) : null,
+    );
+  }, [urlQuery, hasQueue]);
+
   /** เขียนสถานะทั้งชุดกลับลง URL พร้อมกัน ลิงก์ที่แชร์ไปจึงเปิดได้ตามที่เห็นบนจอ */
   useEffect(() => {
     const qs = new URLSearchParams();
+    // แท็บ "ทั้งหมด" ของคนที่มีคิวเป็นของตัวเองต้องเขียนลง URL ด้วย — URL เปล่าของคนกลุ่มนี้แปลว่าแท็บของตัวเอง
+    // ไม่งั้นกด back กลับมาที่ URL นั้นแล้วได้คนละแท็บกับที่เคยเห็น
     if (tab === "mine") qs.set("tab", "mine");
+    else if (hasQueue) qs.set("tab", "all");
     if (stage) qs.set("stage", stage);
     if (query.trim()) qs.set("q", query.trim());
     if (advisory) qs.set("advisory", advisory);
@@ -220,12 +261,14 @@ export function useRequestList<T>({ endpoint, itemsKey, hasQueue }: Options) {
     if (pageSize !== DEFAULT_PAGE_SIZE) qs.set("pageSize", String(pageSize));
     const next = qs.toString();
     if (next !== window.location.search.replace(/^\?/, "")) {
+      // จดไว้ว่า URL นี้เป็นของเราเอง — effect ข้างบนจะไม่อ่านกลับมาทับ state
+      lastWritten.current = next;
       const href = next ? `?${next}` : window.location.pathname;
       if (pushNext.current) router.push(href, { scroll: false });
       else router.replace(href, { scroll: false });
     }
     pushNext.current = false;
-  }, [tab, stage, query, advisory, sort, page, pageSize, router]);
+  }, [tab, stage, query, advisory, sort, page, pageSize, router, hasQueue]);
 
   /**
    * หน้าที่เลยขอบ — เกิดกับ bookmark ที่ `?page=9` แล้วมาเจอผลลัพธ์ 2 หน้า

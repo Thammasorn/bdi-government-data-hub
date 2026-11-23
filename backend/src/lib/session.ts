@@ -83,6 +83,8 @@ export async function createSession(
 export async function resolveSession(
   rawSessionId: string,
 ): Promise<{ session: Session; reason: null } | { session: null; reason: SessionRejection }> {
+  // cookie-parser ถอดค่าที่ขึ้นต้นด้วย `j:` เป็น object — ค่าแบบนั้นไม่ใช่ session ของเรา ตอบเหมือนไม่พบ ไม่ใช่ปล่อยให้ hash โยน 500
+  if (typeof rawSessionId !== "string") return { session: null, reason: "not_found" };
   const session = await prisma.session.findUnique({ where: { tokenHash: hashToken(rawSessionId) } });
   if (!session) return { session: null, reason: "not_found" };
   if (session.revokedAt) return { session: null, reason: "revoked" };

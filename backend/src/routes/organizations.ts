@@ -101,7 +101,7 @@ import {
 import { DocumentRenderError } from "../lib/document-render.js";
 import { captureError } from "../lib/error-capture.js";
 import { LEGAL_SCOPES, documentsAwaitingRender, pinRequestDocuments, requestDocuments } from "../lib/legal.js";
-import { REGISTRATION_REOPEN_REASON } from "../lib/legal-reacceptance.js";
+import { catchUpReacceptance, REGISTRATION_REOPEN_REASON } from "../lib/legal-reacceptance.js";
 import {
   FROZEN_ORGANIZATION_STATUSES,
   assertOrganizationOperable,
@@ -1279,18 +1279,20 @@ organizationRouter.get("/:id", async (req, res) => {
    * ป้าย "เอกสารมีการเปลี่ยนแปลง ต้องอนุมัติใหม่อีกครั้ง" — ด่านของผู้มีอำนาจของหน่วยงานเปิดอยู่ หลังด่าน BDI ถูกปิด
    * เพราะเอกสารกฎหมายเปลี่ยน (lib/legal-reacceptance.ts) ด่านถัดไปผ่านแล้วป้ายก็หายเอง
    */
+  // เฉพาะเมื่อด่านที่อยู่ก่อนด่านนี้พอดีคือด่าน BDI ที่ถูกปิดเพราะเอกสารเปลี่ยน — แถวแบบนั้นจากรอบก่อน ๆ ไม่นับ
+  // ไม่งั้นคำขอที่เคยถูกย้อนครั้งหนึ่งจะขึ้นป้ายนี้ทุกรอบที่ผู้มีอำนาจต้องลงนาม แม้รอบนั้นไม่มีเอกสารเปลี่ยน (bug scan ข้อ 54)
+  const gateBefore =
+    active?.taskType === ReviewTaskType.ORGANIZATION_APPROVAL
+      ? await prisma.reviewTask.findFirst({
+          where: { subjectType: SUBJECT, subjectId: request.id, sequenceNumber: { lt: active.sequenceNumber } },
+          orderBy: { sequenceNumber: "desc" },
+          select: { taskType: true, status: true, cancellationReason: true },
+        })
+      : null;
   const legalDocsChanged =
-    active?.taskType === ReviewTaskType.ORGANIZATION_APPROVAL &&
-    (await prisma.reviewTask.count({
-      where: {
-        subjectType: SUBJECT,
-        subjectId: request.id,
-        taskType: ReviewTaskType.BDI_FINAL_APPROVAL,
-        status: "CANCELLED",
-        cancellationReason: REGISTRATION_REOPEN_REASON,
-        sequenceNumber: { lt: active.sequenceNumber },
-      },
-    })) > 0;
+    gateBefore?.taskType === ReviewTaskType.BDI_FINAL_APPROVAL &&
+    gateBefore.status === "CANCELLED" &&
+    gateBefore.cancellationReason === REGISTRATION_REOPEN_REASON;
 
   res.json({
     organization: {
@@ -1784,6 +1786,15 @@ organizationRouter.post("/:id/generate-form", async (req, res) => {
     return;
   }
   if (await refuseIfOrganizationFrozen(res, request.organizationId)) return;
+  /**
+   * สร้างเอกสารได้เฉพาะคำขอที่ยังแก้ได้ — ไฟล์ที่เก็บไว้ของคำขอที่นำส่งแล้วคือหลักฐานของสิ่งที่นำส่งและลงนาม
+   * เดิมไม่มีการตรวจสถานะ ผู้ประสานงานเรียกทางนี้ตรง ๆ กับคำขอที่อนุมัติแล้วได้ แล้วไฟล์ที่ลงนามถูกแทนด้วยฉบับ render ใหม่
+   * (bug scan ข้อ 45)
+   */
+  if (request.status !== RequestStatus.DRAFT && request.status !== RequestStatus.RETURNED) {
+    res.status(409).json({ error: "locked", message: "คำขอนี้นำส่งไปแล้ว สร้างเอกสารใหม่ไม่ได้" });
+    return;
+  }
 
   const shape = await toApiShape(request);
   const parsed = parseRequestSnapshot(submitSchema, shape);
@@ -2268,6 +2279,22 @@ organizationRouter.post("/:id/submit", async (req, res) => {
   }
 
   /**
+   * เอกสารที่เก็บไว้ต้องสร้างจากข้อมูลชุดที่กำลังจะนำส่ง — แบบเดียวกับ `form_outdated` ของคำขอชุดข้อมูล (bug scan ข้อ 19, 44)
+   *
+   * `POST /generate-form` ไม่เขียนแถวคำขอ ส่วนการบันทึกร่าง การแนบ/ลบไฟล์ และการส่งกลับแก้ไขเขียนทั้งหมด
+   * `updated_at` ที่ใหม่กว่าไฟล์จึงแปลว่ามีอะไรเปลี่ยนหลังจากที่ผู้กรอกเห็นเอกสารครั้งล่าสุด ให้กลับไปกดตรวจสอบข้อมูลอีกครั้ง
+   */
+  if (request.updatedAt > form.uploadedAt) {
+    res.status(409).json({
+      error: "form_outdated",
+      message:
+        "ข้อมูลคำขอถูกแก้ไขหลังจากที่สร้างเอกสาร กรุณากลับไปที่แบบฟอร์ม " +
+        "กด “ตรวจสอบข้อมูล” เพื่อสร้างและตรวจสอบเอกสารอีกครั้ง แล้วนำส่งใหม่",
+    });
+    return;
+  }
+
+  /**
    * เอกสารที่นำส่งคือเวอร์ชันล่าสุด ณ วินาทีที่กดปุ่มนี้ และจะคงเป็นเวอร์ชันนั้นไปตลอดเรื่อง — ผู้กรอกจึงต้องเคยเห็นมันมาแล้ว
    * ถ้าฝ่ายกฎหมายเผยแพร่ฉบับใหม่หลังจากที่กดตรวจสอบข้อมูล ให้กลับไปสร้างเอกสารใหม่ก่อน
    */
@@ -2540,6 +2567,8 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
     const confirmationType = SIGNING_TASKS[task.taskType];
     let signedVersionIds: string[] = [];
     let notApplicableVersionIds: string[] = [];
+    /** ชุดเอกสารที่ตรวจกับผู้ลงนามก่อนเปิด transaction — ตรวจซ้ำข้างในหลังล็อกแถวคำขอ */
+    let checkedVersionIds: string[] | null = null;
 
     if (confirmationType && result === ReviewResult.APPROVED) {
       if (!signature) {
@@ -2602,6 +2631,7 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
       }
 
       // ลงนามเฉพาะฉบับที่เห็นชอบจริง ฉบับที่ข้ามไม่นับเป็นการยอมรับ
+      checkedVersionIds = expected.map((d) => d.versionId).sort();
       signedVersionIds = expected.filter((doc) => !skipped.has(doc.versionId)).map((d) => d.versionId);
       notApplicableVersionIds = expected
         .filter((doc) => skipped.has(doc.versionId))
@@ -2621,6 +2651,28 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
     const outcome = await prisma.$transaction(async (tx) => {
       // FOR SHARE — การระงับที่เข้ามาระหว่างนี้ต้องรอ transaction นี้ commit ก่อน
       await assertOrganizationOperable(tx, request.organizationId);
+      /**
+       * ชุดเอกสารที่ลงนามต้องยังเป็นชุดของคำขอ ณ วินาทีที่ปิดด่าน (bug scan ข้อ 40)
+       *
+       * ชุดเอกสารถูกอ่านก่อน transaction นี้ ถ้า BDI เผยแพร่เวอร์ชันใหม่เข้ามาพอดีในช่วงนั้น คำขอจะได้ชุดเอกสารใหม่
+       * แต่ลายมือชื่อเป็นของเวอร์ชันเก่า แล้วเดินต่อจนหน่วยงาน ACTIVE โดยไม่เคยถูกขอให้ลงนามเวอร์ชันใหม่
+       * ล็อกแถวคำขอ (คู่กับ `applyToOpenRegistrations()` ที่ล็อกแถวเดียวกัน) แล้วอ่านชุดเอกสารซ้ำ
+       */
+      if (checkedVersionIds) {
+        await tx.$queryRaw`SELECT id FROM organization.organization_registration_request WHERE id = ${request.id}::uuid FOR UPDATE`;
+        const current = await requestDocuments(tx, LEGAL_SCOPES.ORGANIZATION_REGISTRATION, {
+          subjectType: SUBJECT,
+          subjectId: request.id,
+        });
+        const now = current.documents.map((d) => d.versionId).sort();
+        if (now.length !== checkedVersionIds.length || now.some((id, i) => id !== checkedVersionIds![i])) {
+          throw new WorkflowError(
+            "stale_documents",
+            "เอกสารมีเวอร์ชันใหม่ระหว่างที่เปิดหน้านี้อยู่ กรุณาโหลดหน้าและอ่านอีกครั้ง",
+            400,
+          );
+        }
+      }
       /**
        * recall ไม่เรียก `startTask()` — ด่านนี้ไม่เคยมีใครเปิด การประทับ `started_at`
        * ให้มันตอนที่ผู้ประสานงานของ BDI กดยกเลิก จะทำให้ timeline เล่าว่าผู้มีอำนาจฯ เคยเปิดอ่าน
@@ -2784,7 +2836,14 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
           status: OrganizationStatus.ACTIVE,
           // รหัสที่ผู้ใช้ยืนยันในฟอร์มมีน้ำหนักกว่าที่ admin กรอกไว้ตอนสร้าง
           organizationCode: request.organizationCode ?? request.organization.organizationCode,
-          nameTh: request.organizationNameTh ?? request.organization.nameTh,
+          /**
+           * ระบบเป็นเจ้าของชื่อ (หน่วยงานที่ admin สร้างไว้ก่อน) — ใช้ชื่อบนทะเบียน ไม่ใช่ snapshot ของคำขอ
+           *
+           * ฟอร์มไม่ส่งชื่อที่ล็อกอยู่ snapshot จึงค้างค่าตอนเปิดร่าง ส่วนหน้าจอและ A0 ที่ผู้มีอำนาจลงนามอ่านชื่อจากทะเบียน
+           * (`toApiShape()`) ถ้า admin แก้ชื่อระหว่างทาง การอนุมัติจะเขียนชื่อเก่ากลับทับทะเบียน แล้ว A0 ที่ลงนามไปแล้ว
+           * จะ render ด้วยชื่อที่ไม่มีใครลงนาม (bug scan ข้อ 48)
+           */
+          nameTh: systemOrganizationName(request) ?? request.organizationNameTh ?? request.organization.nameTh,
           nameEn: request.organizationNameEn,
           addressLine: request.organizationAddressLine,
           road: request.organizationRoad,
@@ -2802,6 +2861,21 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
          * ผ่านด่านสุดท้าย (ข้อสังเกต P-03) ด่านที่หัว handler กับใน transaction กันไว้แล้ว ตรงนี้คือตาข่ายชั้นสุดท้าย:
          * ไม่มีแถวไหนถูกเขียน = ทั้งการอนุมัติ rollback
          */
+        /**
+         * รหัสหน่วยงานถูกตรวจว่าไม่ซ้ำตอนนำส่งเท่านั้น — ถ้าระหว่างทางรหัสนี้ไปอยู่กับหน่วยงานอื่น การเขียนข้างล่างจะชน unique
+         * แล้วผู้มีอำนาจของ BDI ได้แค่ "ข้อมูลนี้มีอยู่ในระบบแล้ว" โดยไม่รู้ว่าอะไรซ้ำ บอกให้ชัดว่าต้องให้ผู้ดูแลระบบแก้รหัส (ข้อ 48)
+         */
+        const codeOwner = await tx.organization.findUnique({
+          where: { organizationCode: master.organizationCode },
+          select: { id: true },
+        });
+        if (codeOwner && codeOwner.id !== request.organizationId) {
+          throw new WorkflowError(
+            "organization_code_taken",
+            `รหัสหน่วยงาน ${master.organizationCode} ถูกใช้กับหน่วยงานอื่นแล้ว จึงอนุมัติไม่ได้ กรุณาแจ้งผู้ดูแลระบบให้แก้รหัสของหน่วยงานนี้ก่อน`,
+            409,
+          );
+        }
         const activated = await tx.organization.updateMany({
           where: { id: request.organizationId, status: { notIn: [...FROZEN_ORGANIZATION_STATUSES] } },
           data: {
@@ -2867,6 +2941,12 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
           fields_changed: Object.keys(diff?.after ?? {}),
         },
       });
+      /**
+       * หน่วยงานเพิ่ง ACTIVE — ถ้าเอกสารกฎหมายฉบับใดเผยแพร่เวอร์ชันใหม่ไปแล้วโดยที่คำขอนี้ลงนามเวอร์ชันก่อนหน้า
+       * (การเผยแพร่ชนกับการลงนาม หรือเผยแพร่ระหว่างที่คำขอรอ BDI โดยผู้มีอำนาจข้ามฉบับนั้นไม่ได้) เปิดงานลงนามให้ทันที
+       * การเผยแพร่เลือกเฉพาะหน่วยงานที่ ACTIVE ณ ตอนนั้น หน่วยงานนี้จึงไม่มีทางถูกเลือก (bug scan ข้อ 40)
+       */
+      await catchUpReacceptance({ organizationId: request.organizationId, actorId: session.sub });
     }
 
     if (confirmationType && result === ReviewResult.APPROVED) {
@@ -3277,7 +3357,11 @@ async function ensureApproverAccount(
    * ไม่ใส่ใน `approverConflict()` เพราะตัวนั้นตอบหน่วยงานตอนนำส่งด้วย สถานะบัญชีของคนอื่น
    * ไม่ใช่เรื่องที่ผู้กรอกฟอร์มควรรู้
    */
-  if (existing?.status === UserAccountStatus.SUSPENDED) {
+  // DEACTIVATED ที่ยังมี `suspended_at` = ถูกระงับอยู่ตอนถูกยุติ — ออกคีย์ให้เท่ากับยกการระงับโดยไม่ผ่านผู้ดูแลระบบ (ข้อ 49)
+  if (
+    existing?.status === UserAccountStatus.SUSPENDED ||
+    (existing?.status === UserAccountStatus.DEACTIVATED && existing.suspendedAt)
+  ) {
     throw new WorkflowError(
       "approver_suspended",
       `บัญชีผู้มีอำนาจ (${email}) ถูกระงับอยู่ กรุณาติดต่อผู้ดูแลระบบ ` +

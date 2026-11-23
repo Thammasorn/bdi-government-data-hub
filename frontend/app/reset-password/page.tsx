@@ -48,7 +48,12 @@ function ResetFlow() {
       .get<ResetInfo>(`/api/auth/password-reset?token=${encodeURIComponent(token)}`)
       .then(setInfo)
       .catch((err) =>
-        setInvalidReason(err instanceof ApiError ? err.message : "ลิงก์ใช้งานไม่ได้"),
+        // ระบบขัดข้องไม่ได้แปลว่าลิงก์เสีย — บอกให้ลองใหม่ ไม่ใช่ให้ไปขอลิงก์ใหม่
+        setInvalidReason(
+          err instanceof ApiError && err.status !== 0 && err.status < 500
+            ? err.message
+            : "ระบบขัดข้องชั่วคราว ยังตรวจสอบลิงก์นี้ไม่ได้ ลิงก์ของคุณยังไม่ถูกใช้ กรุณาโหลดหน้านี้อีกครั้งภายหลัง",
+        ),
       );
   }, [token]);
 
