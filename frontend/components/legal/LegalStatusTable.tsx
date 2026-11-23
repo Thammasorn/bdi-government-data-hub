@@ -191,7 +191,14 @@ export function LegalStatusTable({ base = "/legal-documents" }: { base?: string 
       className: "w-px whitespace-nowrap text-right",
       cell: (row) => {
         const canAct = canActOn(row);
-        const canRequest = !row.pending && !row.currentVersion && !row.documentIsRequired && isOrgApprover && !seesAll;
+        // หน่วยงานที่ถูกระงับขอเข้าร่วมไม่ได้ (server ตอบ organization_not_active) — ไม่แสดงปุ่มที่กดแล้ววนกลับมาที่เดิม
+        const canRequest =
+          !row.pending &&
+          !row.currentVersion &&
+          !row.documentIsRequired &&
+          isOrgApprover &&
+          !seesAll &&
+          user?.organization?.status === "ACTIVE";
         return (
           <span className="inline-flex gap-2">
             {/* ทุกแถวมีรายละเอียด (feedback 2026-11-22) — ไม่ใช่แค่แถวที่มีงานค้าง */}

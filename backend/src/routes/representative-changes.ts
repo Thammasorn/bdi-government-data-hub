@@ -249,7 +249,7 @@ async function detailOf(request: ChangeRequestRow, options: { bdiView: boolean; 
       ? { prefix: creator.prefixTh, firstName: creator.firstnameTh, lastName: creator.lastnameTh, email: creator.email }
       : null,
     updatedAt: request.updatedAt,
-    ...toItems(request, showFullCid),
+    ...toItems(withoutDraftDrops(request), showFullCid),
     attachment: letter ? publicAttachment(letter) : null,
     timeline,
     progress: changeProgress(request.status, timeline.at(-1) ?? null),
@@ -950,7 +950,7 @@ representativeChangeRouter.post("/:id/cancel", async (req, res) => {
     return;
   }
   const parsed = z
-    .object({ reason: z.string({ error: "กรุณาระบุเหตุผล" }).trim().min(10, "กรุณาระบุเหตุผลอย่างน้อย 10 ตัวอักษร") })
+    .object({ reason: z.string({ error: "กรุณาระบุเหตุผล" }).trim().min(10, "กรุณาระบุเหตุผลอย่างน้อย 10 ตัวอักษร").max(2000, "เหตุผลต้องยาวไม่เกิน 2,000 ตัวอักษร") })
     .safeParse(req.body ?? {});
   if (!parsed.success) {
     res.status(400).json({ error: "validation", fields: formatZodError(parsed.error) });
@@ -1456,7 +1456,7 @@ async function retryRequest(requestId: string, actorId: string) {
 const reviewSchema = z
   .object({
     action: z.enum(["confirm", "return", "reject"], { error: "กรุณาเลือกผลการตรวจสอบ" }),
-    note: z.string().trim().optional(),
+    note: z.string().trim().max(2000, "หมายเหตุต้องยาวไม่เกิน 2,000 ตัวอักษร").optional(),
   })
   .superRefine((value, ctx) => {
     if (value.action !== "confirm" && (value.note?.length ?? 0) < 10) {
@@ -1490,11 +1490,39 @@ async function handleReview(req: Request, res: Response, actorId: string) {
   }
 }
 
-async function handleRetry(req: Request, res: Response, actorId: string) {
+/**
+ * ตัดรายการที่หน่วยงานเอาออกเองระหว่างร่างทิ้ง — แถวพวกนั้นเป็น CANCELLED เหมือนแถวที่ถูกปิดไปพร้อมคำขอ (ไม่อนุมัติ/ยกเลิก)
+ *
+ * เดิมหน้ารายละเอียดของคำขอที่ถูกปฏิเสธหรือยกเลิกแสดงทั้งสองแบบปนกัน BDI จึงเห็นชื่อและเลขบัตรเต็มของคนที่หน่วยงาน
+ * ถอนออกจากคำขอไปตั้งแต่ก่อนนำส่ง (bug scan ข้อ 16) แถวที่ถูกเอาออกระหว่างร่างถูกแก้ครั้งสุดท้าย**ก่อน**เวลานำส่ง
+ * ส่วนแถวที่ปิดพร้อมคำขอถูกแก้หลังจากนั้น — คำขอที่ไม่เคยนำส่งจึงไม่แสดงแถว CANCELLED เลย
+ */
+function withoutDraftDrops<
+  R extends {
+    submittedAt: Date | null;
+    removals: Array<{ status: string; updatedAt: Date }>;
+    additions: Array<{ status: string; updatedAt: Date }>;
+  },
+>(request: R): R {
+  const cut = request.submittedAt;
+  const kept = (item: { status: string; updatedAt: Date }) =>
+    !(item.status === "CANCELLED" && (cut === null || item.updatedAt < cut));
+  return { ...request, removals: request.removals.filter(kept), additions: request.additions.filter(kept) };
+}
+
+async function handleRetry(req: Request, res: Response, actorId: string, options: { checkFrozen?: boolean } = {}) {
   const parsedId = z.string().uuid().safeParse(req.params.id);
   if (!parsedId.success) {
     notFound(res);
     return;
+  }
+  // หน่วยงานที่ถูกระงับ/ยุติไม่รับคำเชิญใหม่ — ทางของผู้ประสานงานของ BDI ถูกแช่แข็งเหมือนคำสั่งอื่น ทางของผู้ดูแลระบบไม่ถูกแช่ (bug scan ข้อ 31)
+  if (options.checkFrozen) {
+    const row = await prisma.representativeChangeRequest.findUnique({
+      where: { id: parsedId.data },
+      select: { organizationId: true },
+    });
+    if (row && (await refuseIfOrganizationFrozen(res, row.organizationId))) return;
   }
   try {
     const outcome = await retryRequest(parsedId.data, actorId);
@@ -1529,7 +1557,7 @@ representativeChangeRouter.post("/:id/review", async (req, res) => {
 
 representativeChangeRouter.post("/:id/retry", async (req, res) => {
   if (!requireOfficer(req, res)) return;
-  await handleRetry(req, res, req.session!.sub);
+  await handleRetry(req, res, req.session!.sub, { checkFrozen: true });
 });
 
 // ---------------------------------------------------------------- ผู้ดูแลระบบ

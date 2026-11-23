@@ -25,6 +25,7 @@ import {
   RequestStatus,
   ReviewTaskStatus,
   SessionRevokeReason,
+  OrganizationStatus,
   SubjectType,
   UserAccountStatus,
 } from "@prisma/client";
@@ -63,6 +64,7 @@ import { revokeSessionsFor } from "../lib/session.js";
 import { ROLE_CODES } from "../lib/system.js";
 import { formatZodError, isUuid } from "../lib/validation.js";
 import {
+  assertRequestNotApproved,
   ACTIVE_STATUSES,
   cancelActiveTask,
   deriveRequestStatus,
@@ -443,6 +445,19 @@ adminRegistrationRouter.post("/organizations/:id/reset", async (req, res) => {
     res.status(409).json(refusal);
     return;
   }
+  /**
+   * หน่วยงานลงทะเบียนเสร็จแล้วด้วยคำขอใบอื่น — คำขอเก่าที่ถูกปฏิเสธหรือยกเลิกต้องไม่กลับมาเป็นฉบับร่าง (bug scan ข้อ 61)
+   * หน่วยงานที่ ACTIVE เปิดคำขอลงทะเบียนใหม่ไม่ได้อยู่แล้ว (`organization_active`) และ `is_remove_approver` บนคำขอเก่า
+   * จะยุติบัญชีผู้มีอำนาจคนปัจจุบันถ้าอีเมลตรงกัน
+   */
+  const owner = await prisma.organization.findUnique({ where: { id: request.organizationId }, select: { status: true } });
+  if (owner?.status === OrganizationStatus.ACTIVE) {
+    res.status(409).json({
+      error: "organization_active",
+      message: "หน่วยงานนี้ลงทะเบียนเรียบร้อยแล้วด้วยคำขอใบอื่น จึงนำคำขอใบนี้กลับมาเป็นฉบับร่างไม่ได้",
+    });
+    return;
+  }
 
   /**
    * ทุกด่านของคำขอใบนี้ ไม่ใช่แค่ใบที่ค้างอยู่ — รอบนี้ถูกทิ้งทั้งรอบ ดู `taskIds`
@@ -462,6 +477,7 @@ adminRegistrationRouter.post("/organizations/:id/reset", async (req, res) => {
    * commit ก่อน ไม่งั้น rollback แล้วจะเหลือหลักฐานของเหตุการณ์ที่ไม่เคยเกิด
    */
   const outcome = await prisma.$transaction(async (tx) => {
+    await assertRequestNotApproved(tx, ORG_SUBJECT, request.id);
     let releasedSeat: ReleasedSeat | null = null;
     let deactivated: { id: string; email: string; rolesRevoked: number } | null = null;
     /** คีย์ของผู้มีอำนาจฯ ที่ถูกเพิกถอนทางใดทางหนึ่งข้างล่าง — `ACTIVATION_KEY_REVOKED` หลัง commit */
@@ -925,6 +941,7 @@ adminRegistrationRouter.post("/datasets/:id/reset", async (req, res) => {
   }
 
   const outcome = await prisma.$transaction(async (tx) => {
+    await assertRequestNotApproved(tx, SubjectType.DATASET_REGISTRATION_REQUEST, request.id);
     const cancelled = await cancelActiveTask(tx, {
       subjectType: DATASET_SUBJECT,
       subjectId: request.id,
@@ -1048,6 +1065,7 @@ adminRegistrationRouter.post("/datasets/:id/cancel", async (req, res) => {
   }
 
   const outcome = await prisma.$transaction(async (tx) => {
+    await assertRequestNotApproved(tx, SubjectType.DATASET_REGISTRATION_REQUEST, request.id);
     const cancelled = await cancelActiveTask(tx, {
       subjectType: DATASET_SUBJECT,
       subjectId: request.id,

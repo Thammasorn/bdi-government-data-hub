@@ -61,6 +61,7 @@ export function SigningDialog({
   onSigned,
   onStale,
   requestId,
+  stateVersion,
   documents,
   perDocument,
   signLabel,
@@ -72,6 +73,8 @@ export function SigningDialog({
   /** คำขอเดินผ่านด่านนี้ไปแล้ว — หน้าจอที่ถืออยู่เป็นข้อมูลเก่า ต้องโหลดใหม่ */
   onStale: (message: string) => void;
   requestId: string;
+  /** `stateVersion` ของคำขอที่หน้านี้โหลดมา — ส่งไปกับคำสั่ง ให้ server ปฏิเสธถ้าคำขอเปลี่ยนไปแล้วหลังจากที่เปิดหน้า */
+  stateVersion?: string;
   documents: LegalDocument[];
   perDocument: boolean;
   signLabel: string;
@@ -130,7 +133,7 @@ export function SigningDialog({
         confirmationText: CONFIRMATION_TEXT,
       };
       if (submit) await submit(signature);
-      else await api.post(`/api/organizations/${requestId}/review`, { action: "approve", signature });
+      else await api.post(`/api/organizations/${requestId}/review`, { action: "approve", signature, stateVersion });
       reset();
       onSigned();
     } catch (err) {

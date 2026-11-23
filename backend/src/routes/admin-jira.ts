@@ -162,6 +162,15 @@ adminJiraRouter.put("/", async (req, res) => {
     projectKey: patch.projectKey ?? current.projectKey,
     hasToken: patch.token !== undefined || current.token !== null,
   };
+  // โดเมนเปลี่ยนแต่ token เดิม — worker จะส่ง token ที่เก็บไว้ไปให้ host ใหม่ทุกงาน ต้องกรอก token ของโดเมนใหม่ (bug scan ข้อ 32)
+  if (patch.domain !== undefined && merged.domain !== current.domain && patch.token === undefined && current.token) {
+    res.status(400).json({
+      error: "validation",
+      message: "เปลี่ยนโดเมนแล้วต้องกรอก API token ใหม่",
+      fields: { token: "เปลี่ยนโดเมนแล้วต้องกรอก API token ของโดเมนใหม่อีกครั้ง" },
+    });
+    return;
+  }
   if (merged.enabled) {
     const fields = missingFields(merged);
     if (Object.keys(fields).length > 0) {
@@ -246,6 +255,15 @@ adminJiraRouter.post("/test", async (req, res) => {
     archiveStatus: o.archiveStatus ?? saved.archiveStatus,
   };
   const usesSaved = Object.keys(o).length === 0;
+  // เปลี่ยนโดเมนโดยไม่กรอก token ใหม่ = ส่ง token ที่เก็บไว้ไปให้ host อื่น — ต้องกรอก token ของโดเมนใหม่เอง (bug scan ข้อ 32)
+  if (o.domain !== undefined && config.domain !== saved.domain && o.token === undefined && saved.token) {
+    res.status(400).json({
+      error: "validation",
+      message: "เปลี่ยนโดเมนแล้วต้องกรอก API token ใหม่",
+      fields: { token: "เปลี่ยนโดเมนแล้วต้องกรอก API token ของโดเมนใหม่อีกครั้ง" },
+    });
+    return;
+  }
 
   const fields = missingFields({ ...config, hasToken: Boolean(config.token) });
   if (Object.keys(fields).length > 0) {

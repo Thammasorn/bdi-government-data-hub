@@ -81,7 +81,8 @@ export function isValidThaiPhone(value: string): boolean {
  * มาทั้งชื่อ — เอกสารข้อตกลง A0 เป็นเอกสารราชการภาษาไทย ชื่อในนั้นจึงต้องเป็นไทย
  */
 export function containsThai(value: string): boolean {
-  return /[\u0E01-\u0E5B]/.test(value);
+  // ต้องมี**พยัญชนะไทย**อย่างน้อยหนึ่งตัว — ช่วงเดิม (ถึง U+0E5B) รวมเลขไทย ฿ ๆ และวรรณยุกต์ลอย ๆ "๑" จึงเคยผ่าน
+  return /[\u0E01-\u0E2E]/.test(value);
 }
 
 /**

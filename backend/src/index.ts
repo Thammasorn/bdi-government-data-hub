@@ -352,7 +352,8 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
 
   if (err instanceof MulterError) {
     const message =
-      err.code === "LIMIT_FILE_SIZE" ? "ไฟล์มีขนาดเกิน 10 MB" : "อัปโหลดไฟล์ไม่สำเร็จ";
+      // ไม่ระบุตัวเลข — เพดานต่างกันตามชนิดไฟล์ (รูปในอีเมล 2 MB, ไฟล์แนบ 10 MB, template 20 MB, เอกสารเผยแพร่ 30 MB) ข้อความเดิมบอก 10 MB ทุกกรณี
+      err.code === "LIMIT_FILE_SIZE" ? "ไฟล์มีขนาดใหญ่เกินที่ระบบรับได้สำหรับไฟล์ชนิดนี้" : "อัปโหลดไฟล์ไม่สำเร็จ";
     res.status(400).json({ error: "upload", message });
     return;
   }
@@ -362,7 +363,9 @@ app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
    * ไว้เอง เช่นการนำส่งทั้งสอง journey) — ไม่ใช่ความผิดของระบบ ตอบ 409 ด้วยข้อความเดียวกับ banner
    * เฉพาะรหัสนี้: `WorkflowError` ตัวอื่นที่หลุดมาถึงที่นี่ยังเป็น 500 ตามเดิม เพราะแปลว่า route ลืมดักเคสของตัวเอง
    */
-  if (err instanceof WorkflowError && err.code === ORGANIZATION_FROZEN) {
+  // `WorkflowError` ทุกตัวถือ status และข้อความภาษาไทยของตัวเอง — ที่หลุดมาถึงที่นี่ (เช่นด่านตรวจซ้ำในทรานแซกชันของการนำส่ง)
+  // ตอบตามนั้น ไม่ใช่ 500 "เกิดข้อผิดพลาดภายในระบบ" ให้ผู้ใช้ที่แค่กดปุ่มซ้ำ (bug scan ข้อ 10)
+  if (err instanceof WorkflowError) {
     res.status(err.status).json({ error: err.code, message: err.message });
     return;
   }

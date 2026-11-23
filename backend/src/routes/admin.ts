@@ -1458,6 +1458,30 @@ adminRouter.post("/invitations/:id/resend", async (req, res) => {
     }
   }
 
+  /**
+   * บัญชีนี้มีคำเชิญที่ยังใช้ได้ไปยังหน่วยงานหรือบทบาทอื่นอยู่แล้ว — ไม่ออกใบที่สอง (bug scan ข้อ 61)
+   * เกิดเมื่อเชิญคนที่ยุติแล้วกลับมาสองครั้ง (ใบแรกถูกแทนที่) แล้วกดส่งซ้ำที่ใบแรก: จะมีลิงก์ใช้ได้สองใบไปสองหน่วยงาน
+   * ใครกดใบไหนก่อนก็ได้ที่นั่งนั้น ซึ่งขัดกับที่ `reinvite` ตั้งใจให้มีทางเดียว
+   */
+  const otherUsable = await prisma.activationKey.findFirst({
+    where: {
+      userAccountId: key.userAccountId,
+      status: "ISSUED",
+      expiresAt: { gt: new Date() },
+      NOT: { organizationId: key.organizationId, roleId: key.roleId },
+    },
+    select: { id: true },
+  });
+  if (otherUsable) {
+    res.status(409).json({
+      error: "invitation_pending",
+      message: "บัญชีนี้มีคำเชิญที่ยังใช้ได้ไปยังหน่วยงานหรือบทบาทอื่นอยู่แล้ว ยกเลิกใบนั้นก่อน หรือส่งซ้ำที่ใบนั้นแทน",
+      activationKeyId: otherUsable.id,
+      userAccountId: key.userAccountId,
+    });
+    return;
+  }
+
   const { key: raw, record, revokedKeys } = await prisma.$transaction((tx) =>
     issueActivationKey(tx, {
       userAccountId: key.userAccountId,
@@ -1560,6 +1584,14 @@ adminRouter.delete("/invitations/:id", async (req, res) => {
   });
   if (!key) {
     res.status(404).json({ error: "not_found", message: "ไม่พบคำเชิญที่ระบุ" });
+    return;
+  }
+  // คำเชิญที่ถูกใช้เปิดบัญชีไปแล้วเป็นหลักฐานว่าบัญชีนั้นเปิดใช้งานด้วยลิงก์ใบไหน — ลบไม่ได้ แม้บัญชีจะถูกยุติไปแล้ว (bug scan ข้อ 33)
+  if (key.status === ActivationKeyStatus.USED) {
+    res.status(409).json({
+      error: "invitation_used",
+      message: "คำเชิญใบนี้ถูกใช้เปิดบัญชีไปแล้ว จึงลบไม่ได้ — เก็บไว้เป็นประวัติของบัญชี",
+    });
     return;
   }
 
@@ -1976,6 +2008,20 @@ adminRouter.patch("/dataset-choices/:fieldKey/:code", async (req, res) => {
       message: `ไม่มีรหัส ${code} ในช่อง ${fieldKey}`,
     });
     return;
+  }
+
+  // ปิดตัวเลือกสุดท้ายของช่อง = ฟอร์มมี dropdown ที่ไม่มีอะไรให้เลือก คำขอใหม่กรอกช่องบังคับนั้นไม่ได้เลย (bug scan ข้อ 33)
+  if (parsed.data.isActive === false && before.isActive) {
+    const others = await prisma.datasetChoice.count({
+      where: { fieldKey, isActive: true, NOT: { id: before.id } },
+    });
+    if (others === 0) {
+      res.status(409).json({
+        error: "last_active_choice",
+        message: `ปิดไม่ได้ — ${code} เป็นตัวเลือกสุดท้ายที่ยังเปิดอยู่ของช่อง ${fieldKey} เพิ่มหรือเปิดตัวเลือกอื่นก่อน`,
+      });
+      return;
+    }
   }
 
   const after = await prisma.datasetChoice.update({

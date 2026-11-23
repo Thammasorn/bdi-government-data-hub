@@ -24,65 +24,53 @@
  * ยังชนกันได้ในทางทฤษฎีถ้ามีสองคำขอเกิดพร้อมกันพอดี — คอลัมน์เป็น unique
  * จึงล้มด้วย constraint แทนที่จะออกเลขซ้ำเงียบ ๆ แล้ว retry ได้
  */
-import type { Prisma, PrismaClient } from "@prisma/client";
+import { Prisma, type PrismaClient } from "@prisma/client";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
-const year = () => new Date().getFullYear();
+/**
+ * ปีของเลขคำขอตามเวลาไทย — container เป็น UTC เลขที่ออกช่วง 00:00–07:00 ของวันที่ 1 มกราคมจึงเคยได้ปีเก่า (bug scan ข้อ 23)
+ */
+const year = () =>
+  Number(new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Bangkok", year: "numeric" }).format(new Date()));
 const serial = (n: number) => String(n).padStart(4, "0");
 
 /**
- * ลำดับถัดไปจากค่าที่มากที่สุดใน `values` ที่ขึ้นต้นด้วย prefix
+ * ลำดับถัดไปของ prefix — หาค่ามากที่สุด**เป็นตัวเลข**ในฐานข้อมูล
  *
- * เรียงด้วย string ไม่ใช่ตัวเลข ใช้ได้เพราะลำดับถูก pad เป็นสี่หลักเสมอ — และถ้า
- * วันหนึ่งมีเลขหลักที่ห้า การ parse ทีละแถวข้างล่างนี้ก็ยังอ่านถูก ตัวเรียงเป็นแค่
- * ตัวจำกัดจำนวนแถวที่ต้องอ่าน
+ * เดิมเรียงด้วย string แล้วอ่านแถวบนสุด ซึ่งถูกเฉพาะเมื่อลำดับมีสี่หลัก: "10000" เรียงอยู่ใต้ "9999" พอเลยหมื่นไปแล้ว
+ * ค่าที่อ่านได้จะเป็น 9999 ตลอด เลขถัดไปชน unique ทุกครั้ง (bug scan ข้อ 23) ชื่อตารางและคอลัมน์เป็นค่าคงที่ในไฟล์นี้
  */
-const nextSerialFrom = (prefix: string, highest: string | undefined): string => {
-  const current = highest ? Number.parseInt(highest.slice(prefix.length), 10) : 0;
-  return `${prefix}${serial((Number.isFinite(current) ? current : 0) + 1)}`;
-};
+async function nextSerial(db: Db, table: string, column: string, prefix: string): Promise<string> {
+  // เข้าคิวต่อ prefix จนจบทรานแซกชันของผู้เรียก — สองคำสั่งที่สร้างคำขอ (หรืออนุมัติชุดข้อมูล) พร้อมกันเคยอ่านค่าสูงสุดเดียวกัน
+  // แล้วคนที่สองชน unique ได้ 409 "ข้อมูลนี้มีอยู่ในระบบแล้ว" (bug scan ข้อ 24) คนที่สองรอจนคนแรก commit แล้วจึงอ่าน
+  // คืนค่าเป็น text — ฟังก์ชันนี้คืน void ซึ่ง Prisma อ่านกลับไม่ได้
+  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${prefix}))::text AS locked`;
+  const rows = await db.$queryRaw<Array<{ n: number | null }>>(Prisma.sql`
+    SELECT max(substring(${Prisma.raw(column)} from ${prefix.length + 1}::int)::int) AS n
+      FROM ${Prisma.raw(table)}
+     WHERE left(${Prisma.raw(column)}, ${prefix.length}::int) = ${prefix}
+       AND substring(${Prisma.raw(column)} from ${prefix.length + 1}::int) ~ '^[0-9]{1,9}$'
+  `);
+  return `${prefix}${serial((rows[0]?.n ?? 0) + 1)}`;
+}
 
 export async function nextOrganizationRequestNumber(db: Db): Promise<string> {
-  const prefix = `ORG-REG-${year()}-`;
-  const highest = await db.organizationRegistrationRequest.findFirst({
-    where: { requestNumber: { startsWith: prefix } },
-    orderBy: { requestNumber: "desc" },
-    select: { requestNumber: true },
-  });
-  return nextSerialFrom(prefix, highest?.requestNumber);
+  return nextSerial(db, "organization.organization_registration_request", "request_number", `ORG-REG-${year()}-`);
 }
 
 export async function nextDatasetRequestNumber(db: Db): Promise<string> {
-  const prefix = `DS-REG-${year()}-`;
-  const highest = await db.datasetRegistrationRequest.findFirst({
-    where: { requestNumber: { startsWith: prefix } },
-    orderBy: { requestNumber: "desc" },
-    select: { requestNumber: true },
-  });
-  return nextSerialFrom(prefix, highest?.requestNumber);
+  return nextSerial(db, "dataset.dataset_registration_request", "request_number", `DS-REG-${year()}-`);
+}
+
+/** ORG-REP-<ปี ค.ศ.>-<ลำดับ 4 หลัก> — คำขอเปลี่ยนแปลงผู้แทนหน่วยงาน */
+export async function nextRepresentativeChangeNumber(db: Db): Promise<string> {
+  return nextSerial(db, "organization.representative_change_request", "request_number", `ORG-REP-${year()}-`);
 }
 
 /** dataset_code — sheet `dataset` เรียกว่า "Unique business identifier" */
-/** ORG-REP-<ปี ค.ศ.>-<ลำดับ 4 หลัก> — คำขอเปลี่ยนแปลงผู้แทนหน่วยงาน */
-export async function nextRepresentativeChangeNumber(db: Db): Promise<string> {
-  const prefix = `ORG-REP-${year()}-`;
-  const highest = await db.representativeChangeRequest.findFirst({
-    where: { requestNumber: { startsWith: prefix } },
-    orderBy: { requestNumber: "desc" },
-    select: { requestNumber: true },
-  });
-  return nextSerialFrom(prefix, highest?.requestNumber);
-}
-
 export async function nextDatasetCode(db: Db): Promise<string> {
-  const prefix = `DS-${year()}-`;
-  const highest = await db.dataset.findFirst({
-    where: { datasetCode: { startsWith: prefix } },
-    orderBy: { datasetCode: "desc" },
-    select: { datasetCode: true },
-  });
-  return nextSerialFrom(prefix, highest?.datasetCode);
+  return nextSerial(db, "dataset.dataset", "dataset_code", `DS-${year()}-`);
 }
 
 /**

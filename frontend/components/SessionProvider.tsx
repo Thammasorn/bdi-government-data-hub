@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { ApiError, SESSION_STALE_EVENT, api } from "@/lib/api";
+import { ApiError, SESSION_EXPIRED_EVENT, SESSION_STALE_EVENT, api } from "@/lib/api";
 import type { Role } from "@/lib/status";
 
 export interface SessionUser {
@@ -222,8 +222,18 @@ export function SessionProvider({
     };
     reload(false);
     const onStale = () => reload(true);
+    // API ตอบ 401 ทั้งที่หน้านี้ยังถือตัวตนอยู่ = session หมดอายุ — แสดงกล่องเดียวกับตอนตรวจเจอเมื่อกลับมาที่แท็บ
+    const onExpired = () => {
+      const current = userRef.current;
+      if (!current || changedRef.current) return;
+      setChanged({ previousName: sessionUserName(current), nextName: null });
+    };
     window.addEventListener(SESSION_STALE_EVENT, onStale);
-    return () => window.removeEventListener(SESSION_STALE_EVENT, onStale);
+    window.addEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    return () => {
+      window.removeEventListener(SESSION_STALE_EVENT, onStale);
+      window.removeEventListener(SESSION_EXPIRED_EVENT, onExpired);
+    };
   }, [pathname, hasSessionCookie]);
 
   // แท็บอื่นประกาศตัวตนใหม่ — รู้ได้ภายในไม่ถึงวินาที โดยไม่ต้องยิง API

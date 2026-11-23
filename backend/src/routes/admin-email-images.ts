@@ -89,7 +89,8 @@ function checkFile(file: Express.Multer.File): { error: string } | {
   const contentType = detectImageType(file.buffer);
   if (!contentType) return { error: "ใช้ได้เฉพาะไฟล์ PNG หรือ JPG" };
   const dims = imageDimensions(file.buffer, contentType);
-  if (!dims || dims.width < 1 || dims.height < 1) return { error: "อ่านขนาดของรูปไม่ได้ — ไฟล์อาจเสีย ลองบันทึกใหม่เป็น PNG" };
+  // ขนาดที่ header อ้างเกินจริง (≥ 2^31) เคยผ่านแล้วล้นคอลัมน์ int เป็น 500 — รูปในอีเมลไม่มีเหตุให้กว้างเกินหมื่นพิกเซล
+  if (!dims || dims.width < 1 || dims.height < 1 || dims.width > 10_000 || dims.height > 10_000) return { error: "อ่านขนาดของรูปไม่ได้ — ไฟล์อาจเสีย ลองบันทึกใหม่เป็น PNG" };
   return { content: file.buffer, contentType, widthPx: dims.width, heightPx: dims.height };
 }
 

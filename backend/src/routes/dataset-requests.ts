@@ -92,6 +92,7 @@ import {
 import { DocumentRenderError } from "../lib/document-render.js";
 import { captureError } from "../lib/error-capture.js";
 import {
+  versionBelongsToRequest,
   LEGAL_SCOPES,
   documentsAwaitingRender,
   documentsForRequest,
@@ -120,6 +121,9 @@ import {
   nodeWhere,
 } from "../lib/queue.js";
 import {
+  requestStateVersion,
+  assertRequestEditable,
+  lockRequestRow,
   mayCloseTask,
   ACTIVE_STATUSES,
   TASK_TAKEN_MESSAGE,
@@ -369,7 +373,8 @@ async function baseFilters(
   q?: string,
 ): Promise<Prisma.DatasetRegistrationRequestWhereInput[]> {
   const and: Prisma.DatasetRegistrationRequestWhereInput[] = [await visibilityFilter(session)];
-  if (q?.trim()) and.push(searchFilter(q.trim()));
+  // `?q=a&q=b` มาถึงเป็น array ทั้งที่ชนิดบอกว่า string — เดิม .trim() ของ array โยน error แล้วตอบ 500 (bug scan ข้อ 29)
+  if (typeof q === "string" && q.trim()) and.push(searchFilter(q.trim()));
   return and;
 }
 
@@ -497,6 +502,8 @@ datasetRequestRouter.get("/", async (req, res) => {
   res.json({
     requests: requests.map((r) => ({
       ...toApiShape(r),
+      // ผู้เชี่ยวชาญที่ BDI ขอความเห็นเป็นเรื่องภายในของ BDI — ฝั่งหน่วยงานไม่ได้รับชื่อและอีเมลของเขา (bug scan ข้อ 57)
+      ...(isBdi ? {} : { assignedSpecialist: null, assignedAt: null }),
       currentTaskType: stage_.get(r.id)?.taskType ?? null,
       currentRound: stage_.get(r.id)?.roundNumber ?? null,
       progress: progressBySubject.get(r.id) ?? null,
@@ -756,6 +763,7 @@ datasetRequestRouter.get("/:id", async (req, res) => {
 
   res.json({
     request: toApiShape(request, {
+      ...(isOrgSide ? { assignedSpecialist: null, assignedAt: null } : {}),
       revisionNote,
       approvedByName,
       rejectedByName,
@@ -851,6 +859,7 @@ datasetRequestRouter.patch("/:id", async (req, res) => {
   const values = mergeMetadata(previous, parsed.data);
   const { columns, extra } = toMetadataColumns(values, request.metadata?.additionalMetadataJson);
   const updated = await prisma.$transaction(async (tx) => {
+    await assertRequestEditable(tx, SUBJECT, request.id);
     await tx.datasetRegistrationMetadata.upsert({
       where: { datasetRegistrationRequestId: request.id },
       update: { ...columns, additionalMetadataJson: extra as Prisma.InputJsonValue, updatedBy: session.sub },
@@ -992,6 +1001,7 @@ datasetRequestRouter.delete("/:id", async (req, res, next) => {
   const cancelledAt = new Date();
   try {
     await prisma.$transaction(async (tx) => {
+      await assertRequestEditable(tx, SUBJECT, request.id, "คำขอนี้เปลี่ยนสถานะไปแล้ว จึงยกเลิกไม่ได้ กรุณาโหลดหน้าใหม่");
       /**
        * ปิดด่านที่ค้างก่อน แล้วค่อยให้ `syncStatus()` คำนวณสถานะใหม่
        *
@@ -1335,6 +1345,29 @@ datasetRequestRouter.post("/:id/generate-form", async (req, res) => {
     return;
   }
 
+  /**
+   * ข้อมูลถูกบันทึกจากอีกแท็บระหว่างที่ PDF กำลังถูกสร้าง (ราวครึ่งวินาที) — PDF ที่เพิ่งเก็บทำจากข้อมูลชุดก่อน (bug scan ข้อ 55)
+   * เวลาเก็บไฟล์ใหม่กว่าเวลาบันทึก ด่าน `form_outdated` ตอนนำส่งจึงมองไม่เห็น แตะแถว metadata ให้เวลาบันทึกใหม่กว่าไฟล์
+   * แล้วบอกให้สร้างอีกครั้ง
+   */
+  if (request.metadata) {
+    const latest = await prisma.datasetRegistrationMetadata.findUnique({
+      where: { datasetRegistrationRequestId: request.id },
+      select: { updatedAt: true },
+    });
+    if (latest && latest.updatedAt.getTime() !== request.metadata.updatedAt.getTime()) {
+      await prisma.datasetRegistrationMetadata.update({
+        where: { datasetRegistrationRequestId: request.id },
+        data: { updatedBy: session.sub },
+      });
+      res.status(409).json({
+        error: "form_outdated",
+        message: "ข้อมูลคำขอถูกแก้ไขระหว่างที่ระบบสร้าง PDF กรุณากด “ตรวจสอบคำขอ” อีกครั้ง",
+      });
+      return;
+    }
+  }
+
   await logAudit({
     action: AuditAction.REQUEST_FORM_GENERATED,
     subjectType: AuditSubject.DATASET_REGISTRATION_REQUEST,
@@ -1473,6 +1506,7 @@ datasetRequestRouter.post("/:id/submit", async (req, res) => {
   }
 
   await prisma.$transaction(async (tx) => {
+    await assertRequestEditable(tx, SUBJECT, request.id);
     // หน่วยงานถูกระงับระหว่างที่ผู้ใช้กดนำส่ง — 409 จากตัวจัดการท้าย index.ts
     await assertOrganizationOperable(tx, request.organizationId);
     await tx.datasetRegistrationRequest.update({
@@ -1793,6 +1827,11 @@ datasetRequestRouter.get("/:id/legal-documents/:versionId/file", async (req, res
     return;
   }
 
+  if (!(await versionBelongsToRequest(prisma, LEGAL_SCOPES.DATASET_REGISTRATION, { subjectType: SUBJECT, subjectId: request.id }, versionId))) {
+    res.status(404).json({ error: "not_found", message: "เอกสารเวอร์ชันนี้ไม่ได้อยู่ในชุดเอกสารของคำขอ" });
+    return;
+  }
+
   let file = await activeRenderedDocument(prisma, OWNER, request.id, versionId);
 
   /**
@@ -1890,6 +1929,8 @@ const SIGNING_TASKS: Partial<Record<ReviewTaskType, ConfirmationType>> = {
  * ผลที่ใช้ได้ต่อ task_type ถูกบังคับใน lib/workflow.ts ตามตารางในภาพของ sheet `review_task`
  */
 datasetRequestRouter.post("/:id/review", async (req, res, next) => {
+  /** ทรานแซกชันของด่าน commit แล้ว — ความล้มเหลวหลังจากนี้ต้องไม่ตอบ 500 ให้คำสั่งที่สำเร็จไปแล้ว (bug scan ข้อ 11) */
+  let committed = false;
   try {
     const session = req.session! as Session;
     const parsed = reviewSchema.safeParse(req.body ?? {});
@@ -1925,6 +1966,33 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
       res
         .status(409)
         .json({ error: "invalid_state", message: "สถานะปัจจุบันไม่รองรับการดำเนินการนี้" });
+      return;
+    }
+
+    /**
+     * หน้าที่ผู้กดเปิดไว้ต้องเป็นสถานะปัจจุบันของคำขอ (bug scan ข้อ 9)
+     *
+     * คำสั่งนี้มีแค่ action กับหมายเหตุ ไม่ได้บอกว่ากดจากรอบไหน — ผู้ตรวจที่เปิดหน้าค้างไว้ตั้งแต่ก่อนคำขอถูกส่งกลับและนำส่งใหม่
+     * จึงอนุมัติเนื้อหาที่ตัวเองไม่เคยเห็นได้ หน้าจอส่ง `stateVersion` ที่โหลดมา ถ้าไม่ตรงกับของตอนนี้ให้โหลดใหม่ก่อน
+     * (สคริปต์ที่ไม่ส่งค่านี้ทำงานตามเดิม)
+     */
+    const seenVersion = typeof req.body?.stateVersion === "string" ? req.body.stateVersion : null;
+    if (seenVersion && seenVersion !== (await requestStateVersion(prisma, SUBJECT, request))) {
+      res.status(409).json({
+        error: "task_closed",
+        message: "คำขอนี้มีการเปลี่ยนแปลงหลังจากที่คุณเปิดหน้านี้ กรุณาตรวจสอบข้อมูลล่าสุดอีกครั้งก่อนดำเนินการ",
+      });
+      return;
+    }
+    /**
+     * "ไม่อนุมัติ" เป็นของด่านอนุมัติขั้นสุดท้ายของ BDI เท่านั้น — หน้าจอไม่เคยมีปุ่มนี้ให้ผู้ประสานงานของ BDI หรือผู้มีอำนาจของหน่วยงาน
+     * แต่ API รับ action นี้ที่ทุกด่าน ผู้มีอำนาจของหน่วยงานจึงปิดคำขอของหน่วยงานตัวเองแบบถาวรได้ด้วยการเรียกตรง (bug scan ข้อ 26)
+     */
+    if (action === "reject" && task.taskType !== ReviewTaskType.BDI_FINAL_APPROVAL) {
+      res.status(403).json({
+        error: "forbidden",
+        message: "ขั้นตอนนี้ไม่อนุมัติคำขอไม่ได้ ใช้ “ส่งกลับแก้ไข” แทน",
+      });
       return;
     }
 
@@ -2140,6 +2208,7 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
     let materialised = null as MaterialisedDataset | null;
 
     await prisma.$transaction(async (tx) => {
+      await lockRequestRow(tx, SUBJECT, request.id);
       // FOR SHARE — การระงับที่เข้ามาระหว่างนี้ต้องรอ transaction นี้ commit ก่อน
       await assertOrganizationOperable(tx, request.organizationId);
       await startTask(tx, task.id, session.sub);
@@ -2240,6 +2309,7 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
 
       await syncStatus(tx, request);
     });
+    committed = true;
 
     await logAudit({
       action:
@@ -2308,6 +2378,11 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
 
     res.json({ request: toApiShape(fresh), documentRendered });
   } catch (err) {
+    if (committed) {
+      captureError(err, { req, tag: "review.after-commit" });
+      res.json({ request: null, documentRendered: false, warnings: ["ดำเนินการสำเร็จแล้ว แต่ระบบแจ้งผู้เกี่ยวข้องไม่ครบ กรุณาแจ้งผู้ดูแลระบบให้ตรวจสอบการแจ้งเตือนของคำขอนี้"] });
+      return;
+    }
     if (err instanceof WorkflowError) {
       res.status(err.status).json({ error: err.code, message: err.message });
       return;

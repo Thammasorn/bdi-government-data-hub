@@ -139,6 +139,61 @@ export class WorkflowError extends Error {
   }
 }
 
+const REQUEST_TABLES: Partial<Record<SubjectType, string>> = {
+  [SubjectType.ORGANIZATION_REGISTRATION_REQUEST]: "organization.organization_registration_request",
+  [SubjectType.DATASET_REGISTRATION_REQUEST]: "dataset.dataset_registration_request",
+};
+
+/**
+ * ล็อกแถวคำขอจนจบทรานแซกชัน แล้วคืนสถานะ ณ ตอนนั้น — ทุกทางที่เปลี่ยนสถานะของคำขอ (นำส่ง แก้ไข ยกเลิก ตรวจ/อนุมัติ
+ * และคำสั่งรีเซ็ต/ยกเลิกของผู้ดูแลระบบ) เรียกเป็นอย่างแรก
+ *
+ * เดิมทุกทางตรวจสถานะจากแถวที่อ่านมา**ก่อน**ทรานแซกชัน แล้วเขียนแบบไม่มีเงื่อนไข สองคำสั่งที่มาพร้อมกันจึงผ่านด่านตรวจทั้งคู่:
+ * นำส่งซ้ำได้ 500, ยกเลิกชนกับนำส่งได้คำขอที่ SUBMITTED แต่มี `cancelled_at`, รีเซ็ตของผู้ดูแลชนกับการอนุมัติได้คำขอ DRAFT
+ * ที่หน่วยงาน ACTIVE ไปแล้ว (bug scan ข้อ 10, 12) ล็อกแล้วอ่านซ้ำทำให้คำสั่งที่สองเห็นผลของคำสั่งแรกเสมอ
+ */
+export async function lockRequestRow(
+  tx: Prisma.TransactionClient,
+  subjectType: SubjectType,
+  id: string,
+): Promise<RequestStatus | null> {
+  const table = REQUEST_TABLES[subjectType];
+  if (!table) return null;
+  const rows = await tx.$queryRaw<Array<{ status: RequestStatus }>>(
+    Prisma.sql`SELECT status::text AS status FROM ${Prisma.raw(table)} WHERE id = ${id}::uuid FOR UPDATE`,
+  );
+  return rows[0]?.status ?? null;
+}
+
+/** ล็อกแถวคำขอ แล้วปฏิเสธถ้าไม่ได้อยู่ในสถานะที่แก้ไขได้ (ฉบับร่าง / ส่งกลับแก้ไข) */
+export async function assertRequestEditable(
+  tx: Prisma.TransactionClient,
+  subjectType: SubjectType,
+  id: string,
+  message = "คำขอนี้นำส่งไปแล้ว",
+): Promise<void> {
+  const status = await lockRequestRow(tx, subjectType, id);
+  if (status !== RequestStatus.DRAFT && status !== RequestStatus.RETURNED) {
+    throw new WorkflowError("locked", message, 409);
+  }
+}
+
+/** ล็อกแถวคำขอ แล้วปฏิเสธถ้าอนุมัติไปแล้ว — คำสั่งรีเซ็ต/ยกเลิกของผู้ดูแลระบบที่ชนกับการอนุมัติขั้นสุดท้าย */
+export async function assertRequestNotApproved(
+  tx: Prisma.TransactionClient,
+  subjectType: SubjectType,
+  id: string,
+): Promise<void> {
+  const status = await lockRequestRow(tx, subjectType, id);
+  if (status === RequestStatus.APPROVED) {
+    throw new WorkflowError(
+      "already_approved",
+      "คำขอนี้เพิ่งได้รับอนุมัติไปแล้วระหว่างที่สั่ง จึงทำคำสั่งนี้ไม่ได้ กรุณาโหลดหน้าใหม่",
+      409,
+    );
+  }
+}
+
 /**
  * ข้อความเดียวที่ทุกด่านใช้ตอบเมื่อมีคนอื่นชิงทำไปก่อน
  *
@@ -257,6 +312,19 @@ export function stateVersionOf(
       ? latestTaskUpdatedAt
       : requestUpdatedAt;
   return `${latest.toISOString()}|${organizationStatus}`;
+}
+
+/** `stateVersion` ปัจจุบันของคำขอ — ค่าเดียวกับที่ GET /:id และ /:id/state ตอบ ใช้เทียบกับค่าที่หน้าจอส่งมากับคำสั่ง */
+export async function requestStateVersion(
+  db: Db,
+  subjectType: SubjectType,
+  request: { id: string; updatedAt: Date; organizationId: string },
+): Promise<string> {
+  const [tasks, organization] = await Promise.all([
+    db.reviewTask.aggregate({ where: { subjectType, subjectId: request.id }, _max: { updatedAt: true } }),
+    db.organization.findUniqueOrThrow({ where: { id: request.organizationId }, select: { status: true } }),
+  ]);
+  return stateVersionOf(request.updatedAt, tasks._max.updatedAt, organization.status);
 }
 
 /** เวลาที่ task ล่าสุดของชุดนี้ถูกแตะ — null เมื่อยังไม่มี task เลย */

@@ -849,6 +849,7 @@ adminUserRouter.post("/:id/identity", async (req, res) => {
     return;
   }
 
+  let identityRevokedKeys: Awaited<ReturnType<typeof revokeIssuedKeys>> = [];
   const updated = await prisma.$transaction(async (tx) => {
     const row = await tx.userAccount.update({
       where: { id: account.id },
@@ -863,8 +864,19 @@ adminUserRouter.post("/:id/identity", async (req, res) => {
       userAccountId: account.id,
       reason: SessionRevokeReason.ROTATED,
     });
+    /**
+     * คำเชิญที่ออกไปก่อนแก้ต้องใช้ไม่ได้อีก (bug scan ข้อ 61) — ลิงก์นั้นไปอยู่ในกล่องจดหมายเดิม และใบยืนยัน ThaID ที่ผูกกับคีย์
+     * ยืนยันเลขบัตร**เดิม**: ถ้าผู้ถือลิงก์ผ่าน ThaID ไว้ก่อนที่ผู้ดูแลจะแก้เลขบัตร เขายังเปิดใช้งานบัญชีได้ด้วยเลขบัตรใหม่ที่ไม่มีใครยืนยัน
+     * ผู้ดูแลกด "ส่งคำเชิญอีกครั้ง" เพื่อออกใบใหม่ไปยังอีเมลปัจจุบัน (ทางนั้นรับคีย์ที่ถูกเพิกถอนแล้ว)
+     */
+    identityRevokedKeys = await revokeIssuedKeys(
+      tx,
+      { userAccountId: account.id },
+      { actorId: adminActorId(), reason: "อีเมลหรือเลขบัตรประชาชนของบัญชีถูกแก้ไข" },
+    );
     return row;
   });
+  await logKeysRevoked(identityRevokedKeys, { revokedVia: "ADMIN_API" });
 
   await logAudit({
     action: AuditAction.USER_ACCOUNT_UPDATED,
@@ -884,10 +896,16 @@ adminUserRouter.post("/:id/identity", async (req, res) => {
     user: updated,
     changed: true,
     sessionsRevoked: true,
-    ...(afterActivation
+    invitationsRevoked: identityRevokedKeys.length,
+    ...(afterActivation || identityRevokedKeys.length > 0
       ? {
           warnings: [
-            "บัญชีนี้เปิดใช้งานแล้ว ค่าใหม่ไม่ผ่านการยืนยันจากลิงก์ทางอีเมลหรือ ThaID — หน้า /console ไม่เปิดให้แก้แบบนี้",
+            ...(afterActivation
+              ? ["บัญชีนี้เปิดใช้งานแล้ว ค่าใหม่ไม่ผ่านการยืนยันจากลิงก์ทางอีเมลหรือ ThaID — หน้า /console ไม่เปิดให้แก้แบบนี้"]
+              : []),
+            ...(identityRevokedKeys.length > 0
+              ? ["คำเชิญที่ส่งไปก่อนหน้านี้ถูกยกเลิกแล้ว กด “ส่งคำเชิญอีกครั้ง” เพื่อส่งไปยังอีเมลปัจจุบัน"]
+              : []),
           ],
         }
       : {}),

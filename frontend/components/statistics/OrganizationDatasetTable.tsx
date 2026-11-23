@@ -122,7 +122,8 @@ export function OrganizationDatasetTable({ title = "สถิติชุดข�
           </select>
         </label>
       </div>
-      {error && !data ? (
+      {/* โหลดไม่สำเร็จต้องบอกเสมอ — เดิมเมื่อมีข้อมูลของหน้าก่อนค้างอยู่ ตารางแสดงแถวเก่าใต้เลขหน้าใหม่โดยไม่มีข้อความใด */}
+      {error ? (
         <div className="p-5">
           <ErrorNotice view={adminErrorView(error)} />
         </div>

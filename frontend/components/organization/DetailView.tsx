@@ -312,6 +312,8 @@ export function OrganizationDetailView({ id, backHref }: { id: string; backHref?
       // ใช้ค่าที่โหลดมาแล้วจึงถูกเสมอ ไม่ว่าจะเข้าหน้านี้มาทางไหน
       await api.post(`/api/organizations/${org.id}/review`, {
         action,
+        // หน้าที่เปิดค้างไว้ตั้งแต่รอบก่อนต้องไม่อนุมัติเนื้อหาของรอบใหม่ — server เทียบค่านี้กับสถานะปัจจุบัน (bug scan ข้อ 9)
+        stateVersion: org.stateVersion,
         note: note.trim() || undefined,
       });
       show({
@@ -583,6 +585,7 @@ export function OrganizationDetailView({ id, backHref }: { id: string; backHref?
           }}
           onStale={handleMoved}
           requestId={org.id}
+          stateVersion={org.stateVersion}
           documents={legalDocuments}
           perDocument={ability.perDocument ?? false}
           signLabel={ability.approveLabel ?? "ลงนาม"}

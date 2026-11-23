@@ -387,6 +387,8 @@ export function DatasetDetailView({ id, backHref }: { id: string; backHref?: str
     try {
       await api.post(`/api/dataset-requests/${id}/review`, {
         action,
+        // หน้าที่เปิดค้างไว้ตั้งแต่รอบก่อนต้องไม่อนุมัติเนื้อหาของรอบใหม่ — server เทียบค่านี้กับสถานะปัจจุบัน (bug scan ข้อ 9)
+        stateVersion: request?.stateVersion,
         note: note.trim() || undefined,
       });
       show({
@@ -1113,6 +1115,7 @@ export function DatasetDetailView({ id, backHref }: { id: string; backHref?: str
           }}
           onStale={handleMoved}
           requestId={request.id}
+          stateVersion={request.stateVersion}
           documents={legalDocuments}
           title={ability?.advanceLabel ?? "ยืนยัน"}
           action="approve"
