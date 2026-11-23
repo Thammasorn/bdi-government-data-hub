@@ -20,11 +20,12 @@ import {
 import { useAdminData } from "@/lib/use-admin";
 
 /**
- * เอกสารข้อตกลง (A0–A3), แบบนำส่งข้อมูล (A4) และเอกสารที่เพิ่มเอง — หมวด "ตั้งค่าเอกสาร"
+ * เอกสารข้อตกลง (A0–A3) และแบบนำส่งข้อมูล (A4) — หมวด "ตั้งค่าเอกสาร"
  *
  * หน้านี้เป็นรายการ: ชื่อเอกสาร แก้ไข และจัดลำดับ (card "Enhance Legal document management" ข้อ 2) ทุกอย่างของเอกสารหนึ่งฉบับ —
- * ข้อมูลประจำตัว เปิด/ปิดใช้ อัปโหลดเวอร์ชันใหม่ ประวัติเวอร์ชัน — อยู่ที่หน้าแก้ไข `/console/legal-documents/:code` เอกสารที่ปิดใช้แยกเป็นกลุ่มของตัวเองใต้กลุ่มที่ใช้งาน
- * (ยังแก้และอัปโหลดเวอร์ชันได้ และเปิดใช้กลับมาได้) ลำดับจัดแยกในแต่ละกลุ่ม แล้วส่งทั้งหมวดไปบันทึกทีเดียว — มีผลกับคำขอที่นำส่งจากนี้ไปเท่านั้น
+ * ข้อมูลประจำตัว อัปโหลดเวอร์ชันใหม่ ประวัติเวอร์ชัน — อยู่ที่หน้าแก้ไข `/console/legal-documents/:code`
+ * ไม่มีเพิ่มเอกสาร เปิด/ปิดใช้ หรือลบเอกสารแล้วทั้งสองหมวด (BDI 2026-11-23) กลุ่ม "ปิดใช้" ยังแสดงเผื่อข้อมูลเก่า
+ * ลำดับจัดแยกในแต่ละกลุ่ม แล้วส่งทั้งหมวดไปบันทึกทีเดียว — มีผลกับคำขอที่นำส่งจากนี้ไปเท่านั้น
  */
 export default function ConsoleLegalDocumentsPage() {
   const { data, error, loading, reload } = useAdminData<{ documents: LegalDocument[] }>("/api/admin/legal-documents");
@@ -108,17 +109,6 @@ export default function ConsoleLegalDocumentsPage() {
             <Panel
               key={scope}
               title={SCOPE_TITLES[scope]}
-              actions={
-                // เอกสารของคำขอลงทะเบียนมีแค่ A0–A3 ที่ระบบกำหนด (card "[Enhance] Legal Document Management") — backend ตอบ 409 fixed_scope
-                scope === "ORGANIZATION_REGISTRATION" ? undefined : (
-                <Link
-                  href={`/console/legal-documents/new/${scope}`}
-                  className="inline-flex h-9 items-center justify-center rounded-full border border-line bg-white px-4 text-sm font-medium text-navy-800 hover:bg-navy-50"
-                >
-                  เพิ่มเอกสาร
-                </Link>
-                )
-              }
               flush
             >
               <GroupHeading meta={ACTIVE_META} count={active.length} />

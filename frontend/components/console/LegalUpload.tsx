@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { ErrorNotice, Tag, WarningList } from "@/components/console/ui";
 import { Button } from "@/components/ui/Button";
-import { TextAreaField, TextField } from "@/components/ui/Field";
+import { TextField } from "@/components/ui/Field";
 import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
 import { adminErrorView, type AdminErrorView } from "@/lib/admin-errors";
@@ -12,7 +12,7 @@ import { api } from "@/lib/api";
 import type { LegalDocument, LegalScope, ReacceptanceSummary } from "@/lib/legal-admin";
 
 /**
- * ส่วนที่ "อัปโหลดเอกสาร" ใช้ร่วมกัน — ทั้งการออกเวอร์ชันใหม่และการสร้างเอกสารใหม่ (card "Enhance Legal document management" ข้อ 4–5)
+ * ส่วนที่ "อัปโหลดเอกสาร" — การออกเวอร์ชันใหม่ (การสร้างเอกสารใหม่ถูกตัดออก 2026-11-23) (card "Enhance Legal document management" ข้อ 4–5)
  *
  * ลำดับที่ผู้ดูแลเดินคือ เลือกไฟล์ → ระบบตรวจ → ดูตัวอย่าง "ก่อน render" (ตามที่พิมพ์) และ "หลัง render" (เติมข้อมูลตัวอย่าง
  * ไฮไลต์เหลืองเฉพาะส่วนที่ระบบเติม) → ติ๊ก "ใช้ทันที" หรือไม่ → ยืนยัน ไฟล์ไม่ถูกเก็บจนกว่าจะกดยืนยัน ปุ่มดูตัวอย่างจึงส่งไฟล์เดิมจากเบราว์เซอร์ซ้ำ
@@ -442,122 +442,5 @@ export function UploadVersionModal({
         </div>
       )}
     </Modal>
-  );
-}
-
-// ---------------------------------------------------------------- เอกสารใหม่
-
-interface CreateResult {
-  document: { code: string; isActive: boolean };
-  message: string;
-  warning?: string;
-}
-
-/**
- * ฟอร์มเพิ่มเอกสารใหม่ในหมวดใดหมวดหนึ่ง — หน้า `/console/legal-documents/new/:scope` (เดิมเป็น modal ปรับตามคำสั่งของ BDI 2026-10-10)
- * ลำดับต่อท้ายเสมอ ต้องแนบไฟล์ฉบับแรกมาด้วย สำเร็จแล้วไปที่หน้าแก้ไขของเอกสารใหม่
- */
-export function AddDocumentForm({
-  scope,
-  onDone,
-}: {
-  scope: LegalScope;
-  onDone: (result: CreateResult) => void;
-}) {
-  const upload = useTemplateUpload(scope);
-  const [code, setCode] = useState("");
-  const [name, setName] = useState("");
-  const [shortname, setShortname] = useState("");
-  const [notice, setNotice] = useState("");
-  const [required, setRequired] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<AdminErrorView | null>(null);
-
-  const filled =
-    code.trim() !== "" && name.trim() !== "" && upload.displayVersion.trim() !== "" && upload.inspect.status === "ok";
-
-  const confirm = async () => {
-    if (!upload.file) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const form = upload.formOf(upload.file, {
-        documentCode: code.trim(),
-        nameTh: name.trim(),
-        isRequired: String(required),
-        apply: String(upload.apply),
-        displayVersionNumber: upload.displayVersion.trim(),
-      });
-      if (shortname.trim()) form.append("shortname", shortname.trim());
-      if (notice.trim()) form.append("legalNotice", notice.trim());
-      const res = await api.upload<CreateResult>("/api/admin/legal-documents", form);
-      onDone(res);
-    } catch (err) {
-      setError(adminErrorView(err));
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,28rem)_minmax(0,1fr)]">
-      <form
-        className="space-y-4 rounded-2xl bg-white p-5 shadow-card ring-1 ring-line"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (filled) void confirm();
-        }}
-      >
-        <TextField
-          label="รหัสเอกสาร"
-          required
-          value={code}
-          maxLength={16}
-          onChange={(e) => setCode(e.target.value.toUpperCase())}
-          hint="เช่น B1 — แก้ไม่ได้หลังสร้าง"
-          error={error?.fields.documentCode}
-        />
-        <TextField
-          label="ชื่อเอกสาร (name_th)"
-          required
-          value={name}
-          maxLength={500}
-          onChange={(e) => setName(e.target.value)}
-          error={error?.fields.nameTh}
-        />
-        <TextField
-          label="ชื่อสั้น (short_name)"
-          value={shortname}
-          maxLength={200}
-          onChange={(e) => setShortname(e.target.value)}
-          hint="เว้นว่างเพื่อใช้ชื่อเต็ม"
-          error={error?.fields.shortname}
-        />
-        <TextAreaField
-          label="ข้อความเตือนใต้เอกสาร (legal_notice)"
-          rows={3}
-          value={notice}
-          onChange={(e) => setNotice(e.target.value)}
-          
-          error={error?.fields.legalNotice}
-        />
-        <label className="flex items-start gap-2.5 rounded-xl bg-canvas px-4 py-3 text-[14px]">
-          <input type="checkbox" className="mt-1" checked={required} onChange={(e) => setRequired(e.target.checked)} />
-          <span>
-            <span className="font-medium text-ink">เอกสารบังคับ (is_required)</span>
-            <span className="block text-[13px] text-ink-muted">เอาออกให้ผู้ลงนามข้ามได้</span>
-          </span>
-        </label>
-        <TemplateUploadFields upload={upload} displayVersionError={error?.fields.displayVersionNumber} />
-        {error ? (
-          <ErrorNotice view={error} hideFields={["documentCode", "nameTh", "shortname", "legalNotice", "displayVersionNumber"]} />
-        ) : null}
-        <div className="flex justify-end">
-          <Button type="submit" loading={busy} disabled={!filled}>
-            ยืนยันสร้างเอกสาร
-          </Button>
-        </div>
-      </form>
-      <PdfPane preview={upload.preview} className="lg:sticky lg:top-28 lg:self-start" />
-    </div>
   );
 }
