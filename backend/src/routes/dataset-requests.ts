@@ -373,7 +373,8 @@ async function baseFilters(
   q?: string,
 ): Promise<Prisma.DatasetRegistrationRequestWhereInput[]> {
   const and: Prisma.DatasetRegistrationRequestWhereInput[] = [await visibilityFilter(session)];
-  if (q?.trim()) and.push(searchFilter(q.trim()));
+  // `?q=a&q=b` มาถึงเป็น array ทั้งที่ชนิดบอกว่า string — เดิม .trim() ของ array โยน error แล้วตอบ 500 (bug scan ข้อ 29)
+  if (typeof q === "string" && q.trim()) and.push(searchFilter(q.trim()));
   return and;
 }
 
@@ -1344,6 +1345,29 @@ datasetRequestRouter.post("/:id/generate-form", async (req, res) => {
     return;
   }
 
+  /**
+   * ข้อมูลถูกบันทึกจากอีกแท็บระหว่างที่ PDF กำลังถูกสร้าง (ราวครึ่งวินาที) — PDF ที่เพิ่งเก็บทำจากข้อมูลชุดก่อน (bug scan ข้อ 55)
+   * เวลาเก็บไฟล์ใหม่กว่าเวลาบันทึก ด่าน `form_outdated` ตอนนำส่งจึงมองไม่เห็น แตะแถว metadata ให้เวลาบันทึกใหม่กว่าไฟล์
+   * แล้วบอกให้สร้างอีกครั้ง
+   */
+  if (request.metadata) {
+    const latest = await prisma.datasetRegistrationMetadata.findUnique({
+      where: { datasetRegistrationRequestId: request.id },
+      select: { updatedAt: true },
+    });
+    if (latest && latest.updatedAt.getTime() !== request.metadata.updatedAt.getTime()) {
+      await prisma.datasetRegistrationMetadata.update({
+        where: { datasetRegistrationRequestId: request.id },
+        data: { updatedBy: session.sub },
+      });
+      res.status(409).json({
+        error: "form_outdated",
+        message: "ข้อมูลคำขอถูกแก้ไขระหว่างที่ระบบสร้าง PDF กรุณากด “ตรวจสอบคำขอ” อีกครั้ง",
+      });
+      return;
+    }
+  }
+
   await logAudit({
     action: AuditAction.REQUEST_FORM_GENERATED,
     subjectType: AuditSubject.DATASET_REGISTRATION_REQUEST,
@@ -1905,6 +1929,8 @@ const SIGNING_TASKS: Partial<Record<ReviewTaskType, ConfirmationType>> = {
  * ผลที่ใช้ได้ต่อ task_type ถูกบังคับใน lib/workflow.ts ตามตารางในภาพของ sheet `review_task`
  */
 datasetRequestRouter.post("/:id/review", async (req, res, next) => {
+  /** ทรานแซกชันของด่าน commit แล้ว — ความล้มเหลวหลังจากนี้ต้องไม่ตอบ 500 ให้คำสั่งที่สำเร็จไปแล้ว (bug scan ข้อ 11) */
+  let committed = false;
   try {
     const session = req.session! as Session;
     const parsed = reviewSchema.safeParse(req.body ?? {});
@@ -2283,6 +2309,7 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
 
       await syncStatus(tx, request);
     });
+    committed = true;
 
     await logAudit({
       action:
@@ -2351,6 +2378,11 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
 
     res.json({ request: toApiShape(fresh), documentRendered });
   } catch (err) {
+    if (committed) {
+      captureError(err, { req, tag: "review.after-commit" });
+      res.json({ request: null, documentRendered: false, warnings: ["ดำเนินการสำเร็จแล้ว แต่ระบบแจ้งผู้เกี่ยวข้องไม่ครบ กรุณาแจ้งผู้ดูแลระบบให้ตรวจสอบการแจ้งเตือนของคำขอนี้"] });
+      return;
+    }
     if (err instanceof WorkflowError) {
       res.status(err.status).json({ error: err.code, message: err.message });
       return;

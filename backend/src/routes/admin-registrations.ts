@@ -25,6 +25,7 @@ import {
   RequestStatus,
   ReviewTaskStatus,
   SessionRevokeReason,
+  OrganizationStatus,
   SubjectType,
   UserAccountStatus,
 } from "@prisma/client";
@@ -442,6 +443,19 @@ adminRegistrationRouter.post("/organizations/:id/reset", async (req, res) => {
   const refusal = resetRefusal(request.status, Boolean(approver && isRemoveApprover));
   if (refusal) {
     res.status(409).json(refusal);
+    return;
+  }
+  /**
+   * หน่วยงานลงทะเบียนเสร็จแล้วด้วยคำขอใบอื่น — คำขอเก่าที่ถูกปฏิเสธหรือยกเลิกต้องไม่กลับมาเป็นฉบับร่าง (bug scan ข้อ 61)
+   * หน่วยงานที่ ACTIVE เปิดคำขอลงทะเบียนใหม่ไม่ได้อยู่แล้ว (`organization_active`) และ `is_remove_approver` บนคำขอเก่า
+   * จะยุติบัญชีผู้มีอำนาจคนปัจจุบันถ้าอีเมลตรงกัน
+   */
+  const owner = await prisma.organization.findUnique({ where: { id: request.organizationId }, select: { status: true } });
+  if (owner?.status === OrganizationStatus.ACTIVE) {
+    res.status(409).json({
+      error: "organization_active",
+      message: "หน่วยงานนี้ลงทะเบียนเรียบร้อยแล้วด้วยคำขอใบอื่น จึงนำคำขอใบนี้กลับมาเป็นฉบับร่างไม่ได้",
+    });
     return;
   }
 

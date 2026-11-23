@@ -42,6 +42,10 @@ const serial = (n: number) => String(n).padStart(4, "0");
  * ค่าที่อ่านได้จะเป็น 9999 ตลอด เลขถัดไปชน unique ทุกครั้ง (bug scan ข้อ 23) ชื่อตารางและคอลัมน์เป็นค่าคงที่ในไฟล์นี้
  */
 async function nextSerial(db: Db, table: string, column: string, prefix: string): Promise<string> {
+  // เข้าคิวต่อ prefix จนจบทรานแซกชันของผู้เรียก — สองคำสั่งที่สร้างคำขอ (หรืออนุมัติชุดข้อมูล) พร้อมกันเคยอ่านค่าสูงสุดเดียวกัน
+  // แล้วคนที่สองชน unique ได้ 409 "ข้อมูลนี้มีอยู่ในระบบแล้ว" (bug scan ข้อ 24) คนที่สองรอจนคนแรก commit แล้วจึงอ่าน
+  // คืนค่าเป็น text — ฟังก์ชันนี้คืน void ซึ่ง Prisma อ่านกลับไม่ได้
+  await db.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${prefix}))::text AS locked`;
   const rows = await db.$queryRaw<Array<{ n: number | null }>>(Prisma.sql`
     SELECT max(substring(${Prisma.raw(column)} from ${prefix.length + 1}::int)::int) AS n
       FROM ${Prisma.raw(table)}

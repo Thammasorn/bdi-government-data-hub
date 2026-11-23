@@ -97,10 +97,35 @@ adminDeliveryRouter.post("/:id/resend", async (req, res) => {
     return;
   }
   // แถวใหม่ของ notification เดิม — ประวัติของฉบับที่ล้มยังอยู่ worker ประกอบเนื้อหาใหม่จากข้อมูลปัจจุบันตอนส่ง
-  const source = await prisma.notificationDelivery.findUniqueOrThrow({
+  const found = await prisma.notificationDelivery.findUniqueOrThrow({
     where: { id: view.id },
-    select: { notificationId: true, channel: true, destination: true },
+    select: {
+      notificationId: true,
+      channel: true,
+      destination: true,
+      notification: { select: { recipientUser: { select: { email: true } } } },
+    },
   });
+  /**
+   * ส่งซ้ำไปที่อีเมล**ปัจจุบัน**ของผู้รับ ไม่ใช่ที่อยู่ที่จดไว้บนแถวเดิม — ฉบับที่ล้มเพราะที่อยู่ผิดแล้วผู้ดูแลแก้อีเมลให้
+   * เคยถูกส่งซ้ำไปที่อยู่ผิดเดิมทุกครั้ง และกดซ้ำได้ไม่จำกัดระหว่างที่ฉบับก่อนยังอยู่ในคิว (bug scan ข้อ 34)
+   */
+  const currentEmail = found.notification.recipientUser.email;
+  const source = {
+    notificationId: found.notificationId,
+    channel: found.channel,
+    destination: found.channel === "EMAIL" && currentEmail ? currentEmail : found.destination,
+  };
+  const queued = await prisma.notificationDelivery.count({
+    where: {
+      notificationId: found.notificationId,
+      status: { in: [DeliveryStatus.PENDING, DeliveryStatus.PROCESSING, DeliveryStatus.FAILED] },
+    },
+  });
+  if (queued > 0) {
+    res.status(409).json({ error: "still_sending", message: "มีฉบับส่งซ้ำของอีเมลนี้อยู่ในคิวแล้ว ระบบกำลังส่งหรือจะลองใหม่เอง", delivery: view });
+    return;
+  }
   const created = await prisma.$transaction(async (tx) => {
     const row = await tx.notificationDelivery.create({
       data: { ...source, status: DeliveryStatus.PENDING, correlationId: correlationId() },
@@ -109,5 +134,5 @@ adminDeliveryRouter.post("/:id/resend", async (req, res) => {
     await tx.$executeRaw`SELECT pg_notify(${OUTBOX_CHANNEL}, '')`;
     return row;
   });
-  res.status(201).json({ deliveryId: created.id, message: `เข้าคิวส่ง "${view.typeLabel}" ถึง ${view.destination} อีกครั้งแล้ว` });
+  res.status(201).json({ deliveryId: created.id, message: `เข้าคิวส่ง "${view.typeLabel}" ถึง ${source.destination} อีกครั้งแล้ว` });
 });

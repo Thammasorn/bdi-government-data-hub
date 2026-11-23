@@ -765,7 +765,8 @@ function baseFilters(
   q?: string,
 ): Prisma.OrganizationRegistrationRequestWhereInput[] {
   const and: Prisma.OrganizationRegistrationRequestWhereInput[] = [visibilityFilter(session)];
-  if (q?.trim()) and.push(searchFilter(q.trim()));
+  // `?q=a&q=b` มาถึงเป็น array ทั้งที่ชนิดบอกว่า string — เดิม .trim() ของ array โยน error แล้วตอบ 500 (bug scan ข้อ 29)
+  if (typeof q === "string" && q.trim()) and.push(searchFilter(q.trim()));
   return and;
 }
 
@@ -2450,6 +2451,8 @@ const SIGNING_TASKS: Record<string, ConfirmationType> = {
  * ผลที่ใช้ได้ต่อด่านถูกบังคับใน lib/workflow.ts ตามตารางในภาพของ sheet `review_task`
  */
 organizationRouter.post("/:id/review", async (req, res, next) => {
+  /** ทรานแซกชันของด่าน commit แล้ว — ความล้มเหลวหลังจากนี้ (audit, แจ้งเตือน) ต้องไม่ตอบ 500 ให้คำสั่งที่สำเร็จไปแล้ว */
+  let committed = false;
   try {
     const session = req.session!;
     const parsed = reviewSchema.safeParse(req.body ?? {});
@@ -2941,6 +2944,7 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
 
       return syncStatus(tx, request);
     });
+    committed = true;
 
     await logAudit({
       action:
@@ -3137,6 +3141,22 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
     // ให้ตัวจัดการท้าย index.ts ตอบ — คำตอบหน้าตาเดิม และ 5xx (ตัวแปลงล่มระหว่างเรนเดอร์ก่อน commit) ถูกเก็บเป็น issue
     if (err instanceof DocumentRenderError) {
       next(err);
+      return;
+    }
+    /**
+     * ด่านถูกปิดและ commit ไปแล้ว แต่ขั้นหลัง commit ล้ม (ฐานข้อมูลสะดุดตอนเขียนแจ้งเตือน เป็นต้น) — bug scan ข้อ 11
+     * เดิมผู้กดได้ 500 ทั้งที่คำสั่งสำเร็จ กดซ้ำก็ได้ 409 จึงไม่รู้ว่าเกิดอะไรขึ้น ตอบ 200 พร้อมคำเตือน และเก็บ error ไว้ให้ผู้ดูแลตามต่อ
+     */
+    if (committed) {
+      captureError(err, { req, tag: "review.after-commit" });
+      const again = await prisma.organizationRegistrationRequest
+        .findUnique({ where: { id: req.params.id }, include: { organization: true } })
+        .catch(() => null);
+      res.json({
+        organization: again ? await toApiShape(again).catch(() => null) : null,
+        agreementRendered: false,
+        warnings: ["ดำเนินการสำเร็จแล้ว แต่ระบบแจ้งผู้เกี่ยวข้องไม่ครบ กรุณาแจ้งผู้ดูแลระบบให้ตรวจสอบการแจ้งเตือนของคำขอนี้"],
+      });
       return;
     }
     if (err instanceof WorkflowError) {

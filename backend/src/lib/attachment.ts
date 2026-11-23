@@ -28,6 +28,7 @@ import {
 import { env } from "../env.js";
 import { CONTAINER, getObjectBuffer, getObjectStream, putObject } from "../storage.js";
 import { addBreadcrumb } from "./context.js";
+import { DocumentRenderError } from "./document-render.js";
 import { captureError } from "./error-capture.js";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -134,6 +135,24 @@ export async function storeAttachment(
     attachmentId,
     storedFileName: storedFileName(extension),
   });
+
+  /**
+   * ไฟล์ที่บอกว่าเป็น PDF ต้องเป็น PDF จริงและไม่ว่างเปล่า (bug scan ข้อ 27)
+   *
+   * ชนิดไฟล์มาจาก Content-Type ที่เบราว์เซอร์ส่ง ไฟล์เปล่าหรือไฟล์อื่นที่ติดป้าย PDF จึงเคยผ่านกติกา "ต้องแนบหนังสือ/คำสั่ง"
+   * แล้วไปเปิดไม่ออกบนจอของผู้ตรวจ ตรวจจากลายเซ็นของไฟล์ (`%PDF-`) ก่อนเก็บ
+   */
+  if (params.file.mimetype === "application/pdf") {
+    const head = params.file.buffer.subarray(0, 1024).toString("latin1");
+    if (params.file.buffer.length === 0 || !head.includes("%PDF-")) {
+      throw new DocumentRenderError(
+        "invalid_file",
+        "ไฟล์นี้ไม่ใช่ PDF ที่เปิดได้ หรือเป็นไฟล์เปล่า กรุณาเลือกไฟล์ใหม่",
+        400,
+        { file: "ไฟล์นี้ไม่ใช่ PDF ที่เปิดได้ หรือเป็นไฟล์เปล่า" },
+      );
+    }
+  }
 
   await putObject(storageKey, params.file.buffer, params.file.mimetype);
 

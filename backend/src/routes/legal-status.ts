@@ -18,7 +18,7 @@
  * เห็นหน่วยงานตัวเอง: ผู้ใช้และผู้มีอำนาจอนุมัติของหน่วยงาน
  * ทำรายการได้: ผู้มีอำนาจอนุมัติของหน่วยงาน (ลงนาม ขอเข้าร่วม) และผู้มีอำนาจอนุมัติของ BDI (อนุมัติ) — ที่เหลือดูอย่างเดียว
  */
-import { AttachmentOwnerType, AttachmentType, OrganizationStatus, type SubjectType } from "@prisma/client";
+import { AttachmentOwnerType, AttachmentType, ConfirmationType, OrganizationStatus, type SubjectType } from "@prisma/client";
 import type { Request, Response } from "express";
 import { z } from "zod";
 
@@ -27,6 +27,7 @@ import { Router } from "../lib/async-route.js";
 import { activeAttachment, readAttachment, sendRenderedPdf } from "../lib/attachment.js";
 import { clientIp } from "../lib/context.js";
 import { assertKnownPlaceholders } from "../lib/document-render.js";
+import { activeAssignmentWhere, roleIdByCode } from "../lib/iam.js";
 import { templateDocx, variableScopeOf } from "../lib/legal.js";
 import {
   approvalDetail,
@@ -478,7 +479,12 @@ async function sendSignedPdf(
   const hasPlaceholders =
     assertKnownPlaceholders(await templateDocx(prisma, version.id), variableScopeOf(version.legalDocument.applicationScope))
       .length > 0;
-  const request = hasPlaceholders ? await approvedAgreementRequest(params.organizationId) : null;
+  const base = hasPlaceholders ? await approvedAgreementRequest(params.organizationId) : null;
+  // งานลงนามเวอร์ชันใหม่: ผู้มีอำนาจในเนื้อเอกสารต้องเป็นคนที่ลงนามงานนี้ ไม่ใช่คนที่ลงนามตอนลงทะเบียน (bug scan ข้อ 42)
+  const request =
+    base && signatureSubject.subjectType === SUBJECT
+      ? await withCurrentSignatory(base, params.organizationId, signatureSubject.subjectId)
+      : base;
   if (request) {
     const pdf = await agreementPdf(prisma, {
       request,
@@ -502,6 +508,59 @@ async function sendSignedPdf(
     return;
   }
   sendRenderedPdf(res, await readAttachment(file), filename);
+}
+
+/**
+ * แทนผู้มีอำนาจของคำขอลงทะเบียนด้วยผู้ลงนามของงานลงนามเวอร์ชันใหม่
+ *
+ * A0 ของงานลงนามใหม่เติมจากคำขอลงทะเบียนที่อนุมัติแล้ว ซึ่งถือชื่อผู้มีอำนาจ ณ ตอนลงทะเบียน ถ้าผู้มีอำนาจเปลี่ยนไปแล้ว
+ * (คำขอเปลี่ยนผู้แทน หรือหน่วยงานมีผู้มีอำนาจหลายคน) เอกสารจะบอกว่าหน่วยงานแทนโดยคนหนึ่ง แต่ลงนามโดยอีกคน
+ * ลงนามแล้ว → คนที่ลงนาม · ยังไม่ลงนาม → ผู้มีอำนาจคนปัจจุบันถ้ามีคนเดียว (หลายคนยังไม่รู้ว่าใครจะลงนาม คงค่าเดิมไว้)
+ */
+async function withCurrentSignatory<T extends Record<string, unknown>>(base: T, organizationId: string, subjectId: string): Promise<T> {
+  const signed = await prisma.signatureConfirmation.findFirst({
+    where: { subjectType: SUBJECT, subjectId, confirmationType: ConfirmationType.ORGANIZATION_APPROVAL },
+    orderBy: { confirmedAt: "desc" },
+    select: { userAccountId: true },
+  });
+  let accountId = signed?.userAccountId ?? null;
+  if (!accountId) {
+    const roleId = await roleIdByCode(prisma, ROLE_CODES.ORGANIZATION_APPROVER);
+    const holders = await prisma.userRoleAssignment.findMany({
+      where: { organizationId, roleId, ...activeAssignmentWhere(), userAccount: { status: "ACTIVE" } },
+      select: { userAccountId: true },
+      take: 2,
+    });
+    if (holders.length === 1) accountId = holders[0]!.userAccountId;
+  }
+  if (!accountId) return base;
+  const account = await prisma.userAccount.findUnique({
+    where: { id: accountId },
+    select: {
+      prefixTh: true,
+      firstnameTh: true,
+      lastnameTh: true,
+      positionTh: true,
+      departmentTh: true,
+      email: true,
+      phoneNumber: true,
+      phoneNumberExtension: true,
+      cid: true,
+    },
+  });
+  if (!account) return base;
+  return {
+    ...base,
+    signatoryPrefix: account.prefixTh ?? base.signatoryPrefix,
+    signatoryFirstName: account.firstnameTh ?? base.signatoryFirstName,
+    signatoryLastName: account.lastnameTh ?? base.signatoryLastName,
+    signatoryPosition: account.positionTh ?? base.signatoryPosition,
+    signatoryDepartment: account.departmentTh ?? base.signatoryDepartment,
+    signatoryEmail: account.email,
+    signatoryPhone: account.phoneNumber ?? base.signatoryPhone,
+    signatoryPhoneExtension: account.phoneNumberExtension ?? base.signatoryPhoneExtension,
+    signatoryNationalId: account.cid ?? base.signatoryNationalId,
+  };
 }
 
 /** payload เดียวกับ `signature` ของ POST /api/organizations/:id/review — กล่องลงนามส่งรูปนี้ */
