@@ -1,7 +1,6 @@
 "use client";
 
-import clsx from "clsx";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { ActionDialog } from "@/components/console/ActionDialog";
@@ -11,15 +10,12 @@ import { Badge, ErrorNotice, PageHeader, Panel, Tag } from "@/components/console
 import { Pagination } from "@/components/list/Pagination";
 import { Button } from "@/components/ui/Button";
 import { TextAreaField, TextField } from "@/components/ui/Field";
-import { EyeIcon, EyeSlashIcon } from "@/components/ui/Icons";
 import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
 import { useToast } from "@/components/ui/Toast";
 import { adminErrorView, type AdminErrorView } from "@/lib/admin-errors";
 import { api } from "@/lib/api";
 import {
-  ACTIVE_META,
-  INACTIVE_META,
   SCOPE_TITLES,
   VERSION_META,
   type LegalDocument,
@@ -29,10 +25,11 @@ import { formatThaiDate } from "@/lib/status";
 import { useAdminData } from "@/lib/use-admin";
 
 /**
- * แก้เอกสารหนึ่งฉบับ — ข้อมูลประจำตัว เปิด/ปิดใช้ เวอร์ชันที่ใช้อยู่ และประวัติเวอร์ชัน (card "Enhance Legal document management" ข้อ 2, 9)
+ * แก้เอกสารหนึ่งฉบับ — ข้อมูลประจำตัว เวอร์ชันที่ใช้อยู่ และประวัติเวอร์ชัน (card "Enhance Legal document management" ข้อ 2, 9)
  *
- * แสดงแค่เวอร์ชันที่ใช้อยู่ ประวัติทั้งหมดซ่อนหลังปุ่ม "Version History" (แบ่งหน้า) ปุ่มปิดใช้และช่อง "ข้ามได้" ถูกปิดไว้พร้อมบอกเหตุผลเมื่อทำให้
- * หมวดเสียกติกา (ต้องมีเอกสารที่ผู้ใช้เห็นและเป็นเอกสารบังคับอย่างน้อย 1 ฉบับ) — เป็นการบอกก่อนกด ด่านจริงอยู่ที่ API ซึ่งตอบ 409 พร้อมเหตุผลเดียวกัน
+ * แสดงแค่เวอร์ชันที่ใช้อยู่ ประวัติทั้งหมดซ่อนหลังปุ่ม "Version History" (แบ่งหน้า)
+ * ไม่มีเปิด/ปิดใช้หรือลบเอกสารแล้ว และช่อง "ผู้ลงนามข้ามเอกสารนี้ได้" แสดงอย่างเดียว (BDI 2026-11-23) — เอกสารเปลี่ยนได้ด้วยการออกเวอร์ชันใหม่เท่านั้น
+ * ทั้งสองหมวดใช้หน้าเดียวกัน ต่างกันแค่หมวดคำขอลงทะเบียนสั่งให้หน่วยงานลงนามซ้ำ (ล็อก) ส่วนหมวดชุดข้อมูลไม่ล็อก
  */
 export default function ConsoleLegalDocumentPage() {
   const params = useParams<{ code: string }>();
@@ -40,9 +37,6 @@ export default function ConsoleLegalDocumentPage() {
   const { data, error, loading, reload } = useAdminData<{ documents: LegalDocument[] }>("/api/admin/legal-documents");
   const [uploading, setUploading] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [toggling, setToggling] = useState(false);
-  const [deletingDoc, setDeletingDoc] = useState(false);
-  const router = useRouter();
   const [previewing, setPreviewing] = useState<PreviewTarget | null>(null);
   const [related, setRelated] = useState<RelatedRequestsTarget | null>(null);
   const [downloading, setDownloading] = useState<RelatedRequestsTarget | null>(null);
@@ -63,36 +57,7 @@ export default function ConsoleLegalDocumentPage() {
     );
   }
 
-  const sameScope = data.documents.filter((d) => d.scope === doc.scope);
-  const serving = sameScope.filter((d) => d.isActive && d.hasPublishedVersion);
-  const isServing = doc.isActive && doc.hasPublishedVersion;
-  const lastRequired = isServing && doc.isRequired && serving.filter((d) => d.isRequired).length === 1;
   const scopeTitle = SCOPE_TITLES[doc.scope];
-
-  /** เหตุผลที่ปิดใช้ไม่ได้ — ข้อความเดียวกับที่ API ตอบ 409 (`assertScopeStillWorks()` ใน admin-legal-documents.ts) */
-  const cannotDeactivate = !doc.isActive
-    ? null
-    : isServing && serving.length === 1
-      ? "ปิดใช้ไม่ได้ — เป็นเอกสารที่ใช้งานเพียงฉบับเดียวของหมวดนี้"
-      : lastRequired
-        ? "ปิดใช้ไม่ได้ — เป็นเอกสารบังคับฉบับสุดท้ายของหมวดนี้"
-        : null;
-  const cannotActivate = doc.isActive
-    ? null
-    : doc.hasPublishedVersion
-      ? null
-      : "เปิดใช้ไม่ได้ — ยังไม่มีเวอร์ชันที่เผยแพร่";
-
-  /** เหตุผลที่ลบทั้งฉบับไม่ได้ — ข้อความเดียวกับที่ `DELETE …/legal-documents/:code` ตอบ 409 */
-  const cannotDelete = doc.isSeeded
-    ? "ลบไม่ได้ — A0–A4 เป็นเอกสารตั้งต้นของระบบ ใช้การปิดใช้แทน"
-    : doc.isActive
-      ? "ลบไม่ได้ — เอกสารยังเปิดใช้อยู่ ปิดใช้ก่อน"
-      : doc.usageCount > 0
-        ? `ลบไม่ได้ — มี ${doc.usageCount.toLocaleString("th-TH")} คำขอใช้เอกสารนี้อยู่`
-        : doc.acceptanceCount > 0
-          ? "ลบไม่ได้ — มีหลักฐานการยอมรับเอกสารนี้"
-          : null;
 
   return (
     <div>
@@ -108,35 +73,7 @@ export default function ConsoleLegalDocumentPage() {
       />
 
       <div className="space-y-6">
-        <Panel
-          title={
-            <span className="flex flex-wrap items-center gap-2">
-              สถานะการใช้งาน
-              <Badge meta={doc.isActive ? ACTIVE_META : INACTIVE_META} className="leading-5" />
-            </span>
-          }
-          // มีคำอธิบายก็ต่อเมื่อปุ่มถูกปิด — บอกเหตุผลที่ทำไม่ได้ ไม่ใช่อธิบายสถานะ
-          description={cannotDeactivate ?? cannotActivate ?? undefined}
-          actions={
-            <div className="flex items-center gap-2">
-              <Button
-                size="sm"
-                variant={doc.isActive ? "secondary" : "primary"}
-                // ลูกตาชุดเดียวกับหน้าเอกสารดาวน์โหลดและช่องรหัสผ่าน: ไอคอนคือสถานะตอนนี้ ข้อความคือสิ่งที่กดแล้วจะเกิด
-                icon={doc.isActive ? <EyeIcon className="h-4 w-4" /> : <EyeSlashIcon className="h-4 w-4" />}
-                disabled={Boolean(cannotDeactivate ?? cannotActivate)}
-                onClick={() => setToggling(true)}
-              >
-                {doc.isActive ? "ปิดใช้เอกสารนี้" : "เปิดใช้เอกสารนี้"}
-              </Button>
-              {/* ปุ่มเดียวกับลบเวอร์ชัน — ลบได้เฉพาะเอกสารที่ปิดใช้และไม่เคยมีใครใช้ จึงไม่มีหลักฐานให้เสีย ยืนยันครั้งเดียวพอ */}
-              <DeleteButton reason={cannotDelete} onClick={() => setDeletingDoc(true)} />
-            </div>
-          }
-          compact
-        />
-
-        <InfoForm key={doc.code + doc.name + (doc.shortname ?? "") + (doc.legalNotice ?? "") + doc.isRequired} doc={doc} lastRequired={lastRequired} scopeTitle={scopeTitle} onSaved={reload} />
+        <InfoForm key={doc.code + doc.name + (doc.shortname ?? "") + (doc.legalNotice ?? "")} doc={doc} onSaved={reload} />
 
 
         <ActiveVersion
@@ -178,61 +115,16 @@ export default function ConsoleLegalDocumentPage() {
           reload();
         }}
       />
-      <ActionDialog
-        open={toggling}
-        onClose={() => setToggling(false)}
-        title={doc.isActive ? `ปิดใช้ ${doc.code}` : `เปิดใช้ ${doc.code}`}
-        confirmLabel={doc.isActive ? "ปิดใช้" : "เปิดใช้"}
-        tone={doc.isActive ? "danger" : "primary"}
-        reason={false}
-        onConfirm={async () => {
-          const res = await api.patch<{ message: string }>(`/api/admin/legal-documents/${doc.code}`, {
-            isActive: !doc.isActive,
-          });
-          show({ tone: "success", title: res.message });
-          reload();
-        }}
-      />
-      <ActionDialog
-        open={deletingDoc}
-        onClose={() => setDeletingDoc(false)}
-        title={`ลบเอกสาร ${doc.code} ถาวร`}
-        description={
-          `เอกสารนี้และทุกเวอร์ชัน (${doc.versionCount.toLocaleString("th-TH")} เวอร์ชัน) รวมไฟล์ต้นฉบับและ PDF จะถูกลบออกจากระบบ ย้อนกลับไม่ได้` +
-          (doc.requestFileCount > 0
-            ? ` · PDF ที่สร้างไว้ในคำขอฉบับร่าง ${doc.requestFileCount.toLocaleString("th-TH")} รายการจะถูกลบด้วย`
-            : "")
-        }
-        confirmLabel="ลบถาวร"
-        tone="danger"
-        reason={false}
-        onConfirm={async () => {
-          const res = await api.remove<{ message: string }>(`/api/admin/legal-documents/${doc.code}`);
-          show({ tone: "success", title: res.message });
-          router.push("/console/legal-documents");
-        }}
-      />
     </div>
   );
 }
 
 // ---------------------------------------------------------------- ข้อมูลประจำตัว
 
-function InfoForm({
-  doc,
-  lastRequired,
-  scopeTitle,
-  onSaved,
-}: {
-  doc: LegalDocument;
-  lastRequired: boolean;
-  scopeTitle: string;
-  onSaved: () => void;
-}) {
+function InfoForm({ doc, onSaved }: { doc: LegalDocument; onSaved: () => void }) {
   const [name, setName] = useState(doc.name);
   const [shortname, setShortname] = useState(doc.shortname ?? "");
   const [notice, setNotice] = useState(doc.legalNotice ?? "");
-  const [required, setRequired] = useState(doc.isRequired);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<AdminErrorView | null>(null);
   const { show } = useToast();
@@ -240,8 +132,7 @@ function InfoForm({
   const dirty =
     name.trim() !== doc.name ||
     shortname.trim() !== (doc.shortname ?? "") ||
-    notice.trim() !== (doc.legalNotice ?? "") ||
-    required !== doc.isRequired;
+    notice.trim() !== (doc.legalNotice ?? "");
 
   const save = async () => {
     setBusy(true);
@@ -251,7 +142,6 @@ function InfoForm({
         nameTh: name.trim(),
         shortname: shortname.trim() || null,
         legalNotice: notice.trim() || null,
-        isRequired: required,
       });
       show({ tone: "success", title: "บันทึกข้อมูลเอกสารแล้ว", detail: res.message });
       onSaved();
@@ -293,25 +183,11 @@ function InfoForm({
           onChange={(e) => setNotice(e.target.value)}
           error={error?.fields.legalNotice}
         />
-        <div>
-          <label className={clsx("flex items-start gap-2.5 rounded-xl bg-canvas px-4 py-3 text-[14px]", lastRequired && "opacity-70")}>
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={!required}
-              disabled={lastRequired}
-              onChange={(e) => setRequired(!e.target.checked)}
-            />
-            <span>
-              <span className="font-medium text-ink">ผู้ลงนามข้ามเอกสารนี้ได้ (ไม่บังคับ)</span>
-            </span>
-          </label>
-          {lastRequired ? (
-            <p role="note" className="mt-2 text-[13px] text-ink-muted">
-              เปลี่ยนเป็นไม่บังคับไม่ได้ — เป็นเอกสารบังคับฉบับสุดท้ายของหมวดนี้
-            </p>
-          ) : null}
-        </div>
+        {/* แสดงค่าอย่างเดียว แก้ไม่ได้ (BDI 2026-11-23) — เปลี่ยนได้เฉพาะผ่าน API (`PATCH … isRequired`) ฟอร์มนี้ไม่ส่งค่านี้ */}
+        <label className="flex cursor-not-allowed items-start gap-2.5 rounded-xl bg-canvas px-4 py-3 text-[14px] opacity-70">
+          <input type="checkbox" className="mt-1" checked={!doc.isRequired} disabled readOnly />
+          <span className="font-medium text-ink">ผู้ลงนามข้ามเอกสารนี้ได้ (ไม่บังคับ)</span>
+        </label>
         {error ? <ErrorNotice view={error} hideFields={["nameTh", "shortname", "legalNotice"]} /> : null}
         <div className="flex justify-end gap-2">
           <Button
@@ -322,7 +198,6 @@ function InfoForm({
               setName(doc.name);
               setShortname(doc.shortname ?? "");
               setNotice(doc.legalNotice ?? "");
-              setRequired(doc.isRequired);
               setError(null);
             }}
           >
@@ -412,7 +287,6 @@ function ActiveVersion({
             >
               ดาวน์โหลด
             </button>
-            <DeleteButton reason="ลบไม่ได้ — เป็นฉบับที่ใช้อยู่" onClick={() => undefined} />
           </div>
         </div>
       ) : (
@@ -517,19 +391,16 @@ function VersionHistory({
                         </button>
                       ) : null}
                       {/* ไม่มี "เผยแพร่อีกครั้ง" — ประวัติดูได้อย่างเดียว เวอร์ชันที่ถูกแทนที่นำกลับมาใช้ไม่ได้ (BDI ตัดฟีเจอร์ย้อนเวอร์ชันออก 2026-11-22) */}
-                      <DeleteButton
-                        small
-                        reason={
-                          v.isActive
-                            ? "ลบไม่ได้ — เป็นฉบับที่ใช้อยู่"
-                            : v.usageCount > 0
-                              ? `ลบไม่ได้ — มี ${v.usageCount.toLocaleString("th-TH")} คำขอใช้เอกสารเวอร์ชันนี้อยู่`
-                              : !v.canDelete
-                                ? "ลบไม่ได้ — มีหลักฐานการยอมรับเอกสารเวอร์ชันนี้"
-                                : null
-                        }
-                        onClick={() => setDeleting(v)}
-                      />
+                      {/* ลบได้เฉพาะฉบับร่างที่ไม่เคยเผยแพร่ — เวอร์ชันที่เคยใช้งานเก็บไว้ตลอด (BDI 2026-11-23) จึงไม่แสดงปุ่มเลย */}
+                      {v.canDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => setDeleting(v)}
+                          className="rounded-full px-2.5 py-1 text-[13px] font-medium text-danger hover:bg-danger-bg"
+                        >
+                          ลบ
+                        </button>
+                      ) : null}
                     </div>
                   </div>
                   <p className="mt-0.5 text-[13px] text-ink-muted">
@@ -578,7 +449,7 @@ function VersionHistory({
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         title={deleting ? `ลบ Version ${deleting.displayVersionNumber} ของ ${doc.code} ถาวร` : ""}
-        description="ไฟล์ต้นฉบับและ PDF ของเวอร์ชันนี้จะถูกลบออกจากระบบ ย้อนกลับไม่ได้"
+        description="ฉบับร่างนี้ยังไม่เคยเผยแพร่ ไฟล์ต้นฉบับและ PDF ของเวอร์ชันนี้จะถูกลบออกจากระบบ ย้อนกลับไม่ได้"
         confirmLabel="ลบถาวร"
         tone="danger"
         reason={false}
@@ -592,24 +463,6 @@ function VersionHistory({
         }}
       />
     </Panel>
-  );
-}
-
-/** ปุ่ม "ลบ" ของเวอร์ชัน — อยู่ขวาสุดของทุกแถว ลบไม่ได้ก็ยังเห็น แต่จาง และ title บอกเหตุผล */
-function DeleteButton({ reason, onClick, small }: { reason: string | null; onClick: () => void; small?: boolean }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={reason !== null}
-      title={reason ?? undefined}
-      className={clsx(
-        "rounded-full font-medium text-danger enabled:hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-40",
-        small ? "px-2.5 py-1 text-[13px]" : "px-3 py-1.5 text-[13.5px]",
-      )}
-    >
-      ลบ
-    </button>
   );
 }
 

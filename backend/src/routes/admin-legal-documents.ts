@@ -36,7 +36,6 @@ import {
 } from "../lib/document-render.js";
 import {
   LEGAL_SCOPES,
-  SEEDED_DOCUMENT_CODES,
   activateVersion,
   publishVersion,
   templateAttachment,
@@ -63,19 +62,13 @@ const SCOPE_LABELS: Record<LegalScope, string> = {
 
 const SCOPES = Object.values(LEGAL_SCOPES) as [LegalScope, ...LegalScope[]];
 
-/**
- * รหัสเอกสารที่ตั้งเองได้: ตัวพิมพ์ใหญ่ขึ้นต้นด้วยตัวอักษร ยาวไม่เกิน 16 (ขนาดคอลัมน์) — `A0`, `B1`, `NDA-2`
- * ตัวพิมพ์เล็กถูกแปลงเป็นใหญ่ให้ ไม่ใช่ปฏิเสธ รหัสแก้ไม่ได้หลังสร้าง: legal_acceptance, snapshot ของคำขอและชื่อไฟล์ PDF อ้างรหัสนี้
- */
-const DOCUMENT_CODE = /^[A-Z][A-Z0-9-]{0,15}$/;
-
 const blankToNull = (value: string | null | undefined) =>
   value === undefined ? undefined : (value?.trim() ? value.trim() : null);
 
 /** ข้อผิดพลาดของกติกาชุดเอกสาร — ตอบ 409 พร้อมรหัสและข้อความภาษาไทยที่บอกทั้งสาเหตุและทางออก */
 class DocumentRuleError extends Error {
   constructor(
-    readonly code: "last_active_document" | "no_required_document" | "no_published_version",
+    readonly code: "no_required_document",
     message: string,
   ) {
     super(message);
@@ -94,41 +87,28 @@ async function servingDocuments(tx: Prisma.TransactionClient, scope: string) {
   });
 }
 
-/** ล็อกแถวของ scope ไว้จนจบ transaction — สองผู้ดูแลที่ปิดใช้เอกสารคนละฉบับพร้อมกันต้องรอกัน ไม่งั้นต่างคนต่างเห็นว่ายังเหลืออีกฉบับ */
+/** ล็อกแถวของ scope ไว้จนจบ transaction — สองผู้ดูแลที่เปลี่ยนเอกสารบังคับคนละฉบับพร้อมกันต้องรอกัน ไม่งั้นต่างคนต่างเห็นว่ายังเหลืออีกฉบับ */
 async function lockScope(tx: Prisma.TransactionClient, scope: string) {
   await tx.$queryRaw`SELECT id FROM legal.legal_document WHERE application_scope = ${scope} FOR UPDATE`;
 }
 
-type ScopeChange = "deactivate" | "unrequire";
-
 /**
- * แต่ละ scope ต้องมีเอกสารที่ผู้ใช้เห็นอย่างน้อย 1 ฉบับ และอย่างน้อย 1 ฉบับในนั้นต้องเป็นเอกสารบังคับ (card ข้อ 9)
+ * แต่ละ scope ต้องมีเอกสารบังคับอย่างน้อย 1 ฉบับ (card ข้อ 9) — เปิด/ปิดใช้ถูกตัดออก 2026-11-23 จึงเหลือแค่การเปลี่ยนเป็นไม่บังคับที่ทำให้พังได้
  *
  * ตรวจ**หลังเขียน**ใน transaction เดียวกับที่ล็อกแถวไว้ แล้วโยนเมื่อการเปลี่ยนครั้งนี้เป็นตัวทำให้กติกา**ที่เคยเป็นจริง**พัง — scope ที่พังอยู่ก่อนแล้ว
  * (ข้อมูลเก่า) ไม่ทำให้แก้ชื่อเอกสารไม่ได้ ผู้เรียกส่ง `before` มาจากการอ่านก่อนเขียน
  */
 function assertScopeStillWorks(
   scope: LegalScope,
-  change: ScopeChange,
   before: Array<{ isRequired: boolean }>,
   after: Array<{ isRequired: boolean }>,
 ) {
   const label = SCOPE_LABELS[scope];
-  if (before.length > 0 && after.length === 0) {
-    throw new DocumentRuleError(
-      "last_active_document",
-      `ไม่สามารถปิดใช้เอกสารนี้ได้ เพราะเป็นเอกสารที่เปิดใช้เพียงฉบับเดียวของ${label} ` +
-        "ต้องมีเอกสารที่เปิดใช้และมีเวอร์ชันที่เผยแพร่อย่างน้อย 1 ฉบับ — เปิดใช้เอกสารอื่นก่อน",
-    );
-  }
   if (before.some((d) => d.isRequired) && !after.some((d) => d.isRequired)) {
     throw new DocumentRuleError(
       "no_required_document",
-      change === "deactivate"
-        ? `ไม่สามารถปิดใช้เอกสารนี้ได้ เพราะเป็นเอกสารบังคับฉบับสุดท้ายที่เปิดใช้ของ${label} ` +
-            "ต้องมีเอกสารบังคับที่เปิดใช้อย่างน้อย 1 ฉบับ — ตั้งเอกสารอื่นเป็นเอกสารบังคับและเปิดใช้ก่อน"
-        : `ไม่สามารถเปลี่ยนเอกสารนี้เป็นไม่บังคับได้ เพราะเป็นเอกสารบังคับฉบับสุดท้ายที่เปิดใช้ของ${label} ` +
-            "ต้องมีเอกสารบังคับที่เปิดใช้อย่างน้อย 1 ฉบับ — ตั้งเอกสารอื่นเป็นเอกสารบังคับก่อน",
+      `ไม่สามารถเปลี่ยนเอกสารนี้เป็นไม่บังคับได้ เพราะเป็นเอกสารบังคับฉบับสุดท้ายของ${label} ` +
+        "ต้องมีเอกสารบังคับอย่างน้อย 1 ฉบับ — ตั้งเอกสารอื่นเป็นเอกสารบังคับก่อน",
     );
   }
 }
@@ -219,32 +199,6 @@ async function usageCounts(versionIds: string[]): Promise<Map<string, number>> {
   return new Map(rows.map((r) => [r.id, Number(r.n)]));
 }
 
-/**
- * สิ่งที่ผูกเอกสารทั้งฉบับไว้ (ทุกเวอร์ชันรวมกัน) — ตัวตัดสินว่าลบทั้งฉบับได้ไหม ตรงกับด่านของ `DELETE …/legal-documents/:code`
- *
- * `requests` นับคำขอไม่ซ้ำ (คำขอที่นำส่งใหม่ด้วยเวอร์ชันถัดไปนับครั้งเดียว) · `acceptances` หลักฐานการยอมรับ ·
- * `requestFiles` PDF ที่ระบบสร้างไว้ในคำขอ — เมื่อสองอย่างแรกเป็นศูนย์ ไฟล์เหล่านี้เป็นของคำขอฉบับร่างเท่านั้น และถูกลบไปพร้อมเอกสาร
- */
-async function documentUsage(db: Prisma.TransactionClient | typeof prisma, documentIds: string[]) {
-  const usage = new Map<string, { requests: number; acceptances: number; requestFiles: number }>();
-  if (documentIds.length === 0) return usage;
-  const rows = await db.$queryRaw<{ id: string; requests: bigint; acceptances: bigint; files: bigint }[]>`
-    SELECT d.id::text AS id,
-      (SELECT COUNT(DISTINCT s.subject_id) FROM legal.request_document_snapshot s
-         JOIN legal.legal_document_version v ON v.id = s.legal_document_version_id WHERE v.legal_document_id = d.id) AS requests,
-      (SELECT COUNT(*) FROM legal.legal_acceptance a
-         JOIN legal.legal_document_version v ON v.id = a.legal_document_version_id WHERE v.legal_document_id = d.id) AS acceptances,
-      (SELECT COUNT(*) FROM attachment.attachment f
-         JOIN legal.legal_document_version v ON v.id = f.legal_document_version_id
-         WHERE v.legal_document_id = d.id AND f.owner_type <> 'LEGAL_DOCUMENT_VERSION') AS files
-    FROM legal.legal_document d
-    WHERE d.id::text IN (${Prisma.join(documentIds)})`;
-  for (const r of rows) {
-    usage.set(r.id, { requests: Number(r.requests), acceptances: Number(r.acceptances), requestFiles: Number(r.files) });
-  }
-  return usage;
-}
-
 adminLegalDocumentRouter.get("/legal-documents", async (_req, res) => {
   const documents = await prisma.legalDocument.findMany({
     orderBy: [{ applicationScope: "asc" }, { displayOrder: "asc" }],
@@ -252,7 +206,6 @@ adminLegalDocumentRouter.get("/legal-documents", async (_req, res) => {
   });
   const names = await personNames(documents.flatMap((d) => d.versions.map((v) => v.publishedBy)));
   const usage = await usageCounts(documents.flatMap((d) => d.versions.map((v) => v.id)));
-  const documentUse = await documentUsage(prisma, documents.map((d) => d.id));
 
   res.json({
     variableGroups: variableCatalogue(),
@@ -275,12 +228,6 @@ adminLegalDocumentRouter.get("/legal-documents", async (_req, res) => {
           : null,
         draftVersionCount: doc.versions.filter((v) => v.status === LegalDocumentVersionStatus.DRAFT).length,
         versionCount: doc.versions.length,
-        /** ทั้งฉบับ ทุกเวอร์ชันรวมกัน — หน้าแก้ไขใช้บอกเหตุผลที่ลบไม่ได้ และจำนวนไฟล์ในกล่องยืนยัน */
-        usageCount: documentUse.get(doc.id)?.requests ?? 0,
-        acceptanceCount: documentUse.get(doc.id)?.acceptances ?? 0,
-        requestFileCount: documentUse.get(doc.id)?.requestFiles ?? 0,
-        /** สร้างโดย seed:masters — ลบไม่ได้ เพราะรันครั้งถัดไปจะสร้างกลับ */
-        isSeeded: SEEDED_DOCUMENT_CODES.has(doc.documentCode),
         versions: doc.versions.map((v) => ({
           id: v.id,
           versionNumber: v.versionNumber,
@@ -402,44 +349,13 @@ const displayVersionSchema = z
   .min(1, { error: "ต้องระบุเลขเวอร์ชันที่แสดงให้ผู้ใช้เห็น" })
   .max(64, { error: "เลขเวอร์ชันยาวไม่เกิน 64 ตัวอักษร" });
 
-const createDocumentSchema = z.object({
-  scope: scopeSchema,
-  displayVersionNumber: displayVersionSchema,
-  documentCode: z
-    .string({ error: "ต้องระบุรหัสเอกสาร" })
-    .trim()
-    .transform((v) => v.toUpperCase())
-    .pipe(
-      z.string().regex(DOCUMENT_CODE, {
-        error: "รหัสเอกสารใช้ได้เฉพาะ A–Z ตัวเลข และ - ขึ้นต้นด้วยตัวอักษร ยาวไม่เกิน 16 ตัว เช่น B1",
-      }),
-    ),
-  nameTh: z
-    .string({ error: "ต้องระบุชื่อเอกสาร" })
-    .trim()
-    .min(1, "ต้องระบุชื่อเอกสาร")
-    .max(500, "ชื่อเอกสารยาวได้ไม่เกิน 500 ตัวอักษร"),
-  shortname: z.string().max(200, "ชื่อสั้นยาวได้ไม่เกิน 200 ตัวอักษร").nullish(),
-  legalNotice: z.string().nullish(),
-});
-
-/** ข้อความ 409 เมื่อรหัสหรือชื่อสั้นซ้ำ — บอกว่าซ้ำกับฉบับไหน ไม่ใช่แค่ว่าซ้ำ */
-async function conflictsOf(code: string, shortname: string | null | undefined, exceptId?: string) {
+/** ข้อความ 409 เมื่อชื่อสั้นซ้ำ — บอกว่าซ้ำกับฉบับไหน ไม่ใช่แค่ว่าซ้ำ */
+async function conflictsOf(shortname: string | null | undefined, exceptId: string) {
   const fields: Record<string, string> = {};
   const messages: string[] = [];
-  if (code) {
-    const owner = await prisma.legalDocument.findUnique({
-      where: { documentCode: code },
-      select: { id: true, nameTh: true },
-    });
-    if (owner && owner.id !== exceptId) {
-      fields.documentCode = `รหัส ${code} ถูกใช้กับเอกสาร "${owner.nameTh}" อยู่แล้ว`;
-      messages.push(fields.documentCode);
-    }
-  }
   if (shortname) {
     const owner = await prisma.legalDocument.findFirst({
-      where: { shortname, ...(exceptId ? { id: { not: exceptId } } : {}) },
+      where: { shortname, id: { not: exceptId } },
       select: { documentCode: true, nameTh: true },
     });
     if (owner) {
@@ -449,128 +365,6 @@ async function conflictsOf(code: string, shortname: string | null | undefined, e
   }
   return messages.length > 0 ? { fields, message: messages.join(" · ") } : null;
 }
-
-/**
- * เพิ่มเอกสารใหม่ในหมวดใดหมวดหนึ่ง — ต้องแนบไฟล์ .docx ฉบับแรกมาด้วยเสมอ (multipart)
- *
- * - ลำดับเป็นต่อท้ายเสมอ: `max(display_order)` ของ scope + 1 นับเอกสารที่ปิดใช้ด้วย เพื่อให้เอกสารที่เปิดกลับมาไม่ชนลำดับของใคร
- * - `apply=true` (ค่าตั้งต้น): เผยแพร่ v1 และเปิดใช้เอกสารเลย · `apply=false`: เก็บ v1 เป็นฉบับร่าง เอกสารยังไม่เปิดใช้ (`DRAFT`)
- *   เผยแพร่ภายหลังด้วย "ใช้เวอร์ชันนี้" แล้วเปิดใช้เอกสารเอง
- * - คำขอที่นำส่งหรืออนุมัติไปแล้วไม่ได้เอกสารใหม่ เพราะถือชุดเอกสารของตัวเองอยู่แล้ว (`request_document_snapshot`)
- * - สร้างแถวก่อนแล้วจึงเก็บไฟล์ (แปลง PDF ใช้เวลาเกินกว่า transaction ของ Prisma รอได้) ถ้าเผยแพร่ไม่สำเร็จจะลบแถวนั้นทิ้ง ไม่ทิ้งเอกสารเปล่าไว้
- */
-adminLegalDocumentRouter.post("/legal-documents", templateUpload.single("file"), async (req, res) => {
-  const file = requireFile(req, res);
-  if (!file) return;
-
-  const parsed = createDocumentSchema.safeParse(req.body ?? {});
-  if (!parsed.success) {
-    res.status(400).json({ error: "validation", fields: formatZodError(parsed.error) });
-    return;
-  }
-  const { scope, documentCode, nameTh } = parsed.data;
-  // เอกสารของคำขอลงทะเบียนมีแค่ A0–A3 ที่ระบบกำหนด (card "[Enhance] Legal Document Management")
-  if (scope === "ORGANIZATION_REGISTRATION") {
-    res.status(409).json({ error: "fixed_scope", message: "เพิ่มเอกสารให้คำขอลงทะเบียนหน่วยงานไม่ได้ มีเฉพาะ A0–A3 ที่ระบบกำหนด" });
-    return;
-  }
-  const shortname = blankToNull(parsed.data.shortname) ?? null;
-  const legalNotice = blankToNull(parsed.data.legalNotice) ?? null;
-  const isRequired = formBool(req.body?.isRequired, true);
-  const apply = formBool(req.body?.apply, true);
-
-  const conflict = await conflictsOf(documentCode, shortname);
-  if (conflict) {
-    res.status(409).json({ error: "conflict", message: conflict.message, fields: conflict.fields });
-    return;
-  }
-
-  // ตรวจไฟล์ก่อนเขียนอะไร — ชื่อ placeholder ผิด/เปิดไม่ได้ ต้องตกที่นี่ ไม่ใช่หลังสร้างเอกสารไปแล้ว
-  assertReadableDocx(file.buffer);
-  assertKnownPlaceholders(normaliseTemplate(file.buffer).docx, variableScopeOf(scope));
-
-  const actorId = adminActorId();
-  let created;
-  try {
-    created = await prisma.$transaction(async (tx) => {
-      await lockScope(tx, scope);
-      const last = await tx.legalDocument.aggregate({
-        where: { applicationScope: scope },
-        _max: { displayOrder: true },
-      });
-      return tx.legalDocument.create({
-        data: {
-          documentCode,
-          documentType: documentCode,
-          nameTh,
-          shortname,
-          legalNotice,
-          applicationScope: scope,
-          displayOrder: (last._max.displayOrder ?? 0) + 1,
-          isRequired,
-          requiresSignatureConfirmation: true,
-          status: LegalDocumentStatus.DRAFT,
-          createdBy: actorId,
-        },
-        select: documentSelect,
-      });
-    });
-  } catch (error) {
-    // สองคนสร้างรหัสเดียวกันพร้อมกัน — ตรวจข้างบนไม่ทัน
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      const again = await conflictsOf(documentCode, shortname);
-      res.status(409).json({
-        error: "conflict",
-        message: again?.message ?? "รหัสหรือชื่อสั้นนี้ถูกใช้กับเอกสารฉบับอื่นอยู่แล้ว",
-        fields: again?.fields ?? {},
-      });
-      return;
-    }
-    throw error;
-  }
-
-  let published;
-  try {
-    published = await publishVersion(prisma, {
-      documentCode,
-      docx: file.buffer,
-      filename: file.originalname,
-      actorId,
-      displayVersionNumber: parsed.data.displayVersionNumber,
-      status: apply ? "PUBLISHED" : "DRAFT",
-    });
-    if (apply) {
-      await prisma.legalDocument.update({
-        where: { id: created.id },
-        data: { status: LegalDocumentStatus.ACTIVE },
-      });
-    }
-  } catch (error) {
-    await prisma.legalDocument.deleteMany({ where: { id: created.id } });
-    throw error;
-  }
-
-  await logAudit({
-    action: AuditAction.LEGAL_DOCUMENT_CHANGED,
-    subjectType: AuditSubject.LEGAL_DOCUMENT,
-    subjectId: created.id,
-    after: { documentCode, nameTh, scope, isRequired, applied: apply, filename: file.originalname },
-    metadata: { operation: "CREATE", document_code: documentCode, version_id: published.versionId },
-  });
-
-  const document = await prisma.legalDocument.findUniqueOrThrow({ where: { id: created.id }, select: documentSelect });
-  res.status(201).json({
-    document: documentShape(document),
-    versionId: published.versionId,
-    versionNumber: published.versionNumber,
-    placeholders: published.placeholders,
-    deprecatedPlaceholders: published.deprecatedPlaceholders,
-    normalised: published.normalised,
-    message: apply
-      ? `สร้างเอกสาร ${documentCode} และเปิดใช้แล้ว`
-      : `สร้างเอกสาร ${documentCode} แล้ว (ยังไม่เปิดใช้ — Version 1 เป็นฉบับร่าง)`,
-  });
-});
 
 // ------------------------------------------------------------------ จัดลำดับ
 
@@ -649,22 +443,21 @@ const documentPatchSchema = z
     shortname: z.string().max(200, { error: "ชื่อสั้นยาวได้ไม่เกิน 200 ตัวอักษร" }).nullable().optional(),
     legalNotice: z.string().nullable().optional(),
     isRequired: z.boolean({ error: "ต้องระบุ isRequired เป็น true หรือ false" }).optional(),
-    isActive: z.boolean({ error: "ต้องระบุ isActive เป็น true หรือ false" }).optional(),
   })
   .refine((body) => Object.values(body).some((v) => v !== undefined), {
-    error: "ต้องส่งอย่างน้อยหนึ่งช่อง: nameTh, shortname, legalNotice, isRequired หรือ isActive",
+    error: "ต้องส่งอย่างน้อยหนึ่งช่อง: nameTh, shortname, legalNotice หรือ isRequired",
   });
 
 const PATCHABLE_FIELDS = ["nameTh", "shortname", "legalNotice", "isRequired"] as const;
 
 /**
- * แก้ข้อมูลประจำตัวของเอกสาร และเปิด/ปิดใช้ — `PATCH /api/admin/legal-documents/:code`
+ * แก้ข้อมูลประจำตัวของเอกสาร — `PATCH /api/admin/legal-documents/:code`
  *
- * - `nameTh` `shortname` `legalNotice` `isRequired` ตามเดิม (nameTh เพิ่มเมื่อ 2026-10-10) · `shortname` unique ทั้งตาราง
- * - `isActive` เปิด/ปิดใช้เอกสาร: ปิด = ผู้ใช้**ใหม่**ไม่เห็นเอกสารนี้ คำขอที่นำส่งไปแล้วยังถือเอกสารนี้ตามเดิม
+ * - `nameTh` `shortname` `legalNotice` `isRequired` (nameTh เพิ่มเมื่อ 2026-10-10) · `shortname` unique ทั้งตาราง
+ * - `isRequired` ไม่มีในหน้า /console แล้ว (BDI 2026-11-23) — เหลือไว้ใน API เท่านั้น
+ * - ไม่มีเปิด/ปิดใช้เอกสารแล้ว (BDI 2026-11-23): เอกสารที่มีอยู่ใช้งานตลอด เปลี่ยนได้ด้วยการออกเวอร์ชันใหม่เท่านั้น
  *
- * กติกาต่อ scope (ตรวจใน transaction ที่ล็อกแถวไว้ — ตอบ 409 พร้อมเหตุผล): ต้องมีเอกสารที่เปิดใช้และมีเวอร์ชันที่เผยแพร่ ≥ 1 ฉบับ และอย่างน้อย 1 ฉบับในนั้นต้องบังคับ
- * เปิดใช้เอกสารที่ยังไม่เคยเผยแพร่เวอร์ชันใดไม่ได้ (ผู้ใช้ไม่เห็นอะไรเลย)
+ * กติกาต่อ scope (ตรวจใน transaction ที่ล็อกแถวไว้ — ตอบ 409 พร้อมเหตุผล): ต้องมีเอกสารบังคับอย่างน้อย 1 ฉบับ
  */
 adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
   const parsed = documentPatchSchema.safeParse(req.body ?? {});
@@ -690,20 +483,14 @@ adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
   const changed = PATCHABLE_FIELDS.filter(
     (field) => wanted[field] !== undefined && wanted[field] !== document[field],
   );
-  const activeChange =
-    parsed.data.isActive === undefined || parsed.data.isActive === (document.status === LegalDocumentStatus.ACTIVE)
-      ? null
-      : parsed.data.isActive
-        ? ("activate" as const)
-        : ("deactivate" as const);
 
-  if (changed.length === 0 && activeChange === null) {
+  if (changed.length === 0) {
     res.json({ document: documentShape(document), changed: false, changedFields: [] });
     return;
   }
 
   if (wanted.shortname) {
-    const conflict = await conflictsOf("", wanted.shortname, document.id);
+    const conflict = await conflictsOf(wanted.shortname, document.id);
     if (conflict) {
       res.status(409).json({ error: "conflict", message: conflict.message, fields: conflict.fields });
       return;
@@ -711,33 +498,18 @@ adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
   }
 
   const data: Prisma.LegalDocumentUpdateInput = Object.fromEntries(changed.map((field) => [field, wanted[field]]));
-  if (activeChange === "activate") data.status = LegalDocumentStatus.ACTIVE;
-  if (activeChange === "deactivate") data.status = LegalDocumentStatus.RETIRED;
 
   let updated: DocumentRow;
   try {
     updated = await prisma.$transaction(async (tx) => {
       await lockScope(tx, scope);
 
-      if (activeChange === "activate") {
-        const published = await tx.legalDocumentVersion.count({
-          where: { legalDocumentId: document.id, status: LegalDocumentVersionStatus.PUBLISHED },
-        });
-        if (published === 0) {
-          throw new DocumentRuleError(
-            "no_published_version",
-            `ไม่สามารถเปิดใช้เอกสาร ${document.documentCode} ได้ เพราะยังไม่มีเวอร์ชันที่เผยแพร่ ` +
-              'ผู้ใช้จะไม่เห็นเอกสารนี้เลย — อัปโหลดเวอร์ชันโดยติ๊ก "ใช้ทันที" หรือกด "ใช้เวอร์ชันนี้" ที่ฉบับร่างก่อน แล้วเปิดใช้อีกครั้ง',
-          );
-        }
-      }
-
-      const touchesRule = activeChange === "deactivate" || changed.includes("isRequired");
+      const touchesRule = changed.includes("isRequired");
       const before = touchesRule ? await servingDocuments(tx, scope) : [];
       const next = await tx.legalDocument.update({ where: { id: document.id }, data, select: documentSelect });
       if (touchesRule) {
         const after = await servingDocuments(tx, scope);
-        assertScopeStillWorks(scope, activeChange === "deactivate" ? "deactivate" : "unrequire", before, after);
+        assertScopeStillWorks(scope, before, after);
       }
       return next;
     });
@@ -748,7 +520,7 @@ adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
     }
     // ชื่อสั้นชนกันหลังตรวจข้างบน (สองคนแก้พร้อมกัน)
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      const conflict = await conflictsOf("", wanted.shortname ?? null, document.id);
+      const conflict = await conflictsOf(wanted.shortname ?? null, document.id);
       res.status(409).json({
         error: "conflict",
         message: conflict?.message ?? "ชื่อสั้นนี้ถูกใช้กับเอกสารฉบับอื่นอยู่แล้ว",
@@ -759,20 +531,13 @@ adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
     throw error;
   }
 
-  const operation = activeChange === "activate" ? "ACTIVATE" : activeChange === "deactivate" ? "DEACTIVATE" : "UPDATE";
   await logAudit({
     action: AuditAction.LEGAL_DOCUMENT_CHANGED,
     subjectType: AuditSubject.LEGAL_DOCUMENT,
     subjectId: document.id,
-    before: {
-      ...Object.fromEntries(changed.map((field) => [field, document[field]])),
-      ...(activeChange ? { status: document.status } : {}),
-    },
-    after: {
-      ...Object.fromEntries(changed.map((field) => [field, updated[field]])),
-      ...(activeChange ? { status: updated.status } : {}),
-    },
-    metadata: { operation, document_code: document.documentCode, changed_via: "ADMIN_API" },
+    before: Object.fromEntries(changed.map((field) => [field, document[field]])),
+    after: Object.fromEntries(changed.map((field) => [field, updated[field]])),
+    metadata: { operation: "UPDATE", document_code: document.documentCode, changed_via: "ADMIN_API" },
   });
 
   const messages: string[] = [];
@@ -798,35 +563,25 @@ adminLegalDocumentRouter.patch("/legal-documents/:code", async (req, res) => {
         : `${document.documentCode} เป็นเอกสารไม่บังคับแล้ว`,
     );
   }
-  if (activeChange === "activate") {
-    messages.push(`เปิดใช้ ${document.documentCode} แล้ว`);
-  }
-  if (activeChange === "deactivate") {
-    messages.push(
-      `ปิดใช้ ${document.documentCode} แล้ว`,
-    );
-  }
 
   res.json({
     document: documentShape(updated),
     changed: true,
-    changedFields: [...changed, ...(activeChange ? ["isActive"] : [])],
+    changedFields: changed,
     message: messages.join(" · "),
   });
 });
 
-// ------------------------------------------------------------------ ลบถาวร
+// ------------------------------------------------------------------ ลบเวอร์ชัน
 
 type StoredFile = { id: string; storageBucket: string; storageKey: string };
 
 /**
  * แถวไฟล์ของเวอร์ชันเหล่านี้: template .docx (`attachment_id`) กับ PDF ที่แปลงไว้ (owner = เวอร์ชัน)
- * `withRequestFiles` รวม PDF ที่ระบบสร้างไว้ในคำขอจากเวอร์ชันเหล่านี้ด้วย (ผูกด้วย `legal_document_version_id` ไม่มี FK)
  */
 async function versionFiles(
   tx: Prisma.TransactionClient,
   versions: Array<{ id: string; attachmentId: string }>,
-  withRequestFiles: boolean,
 ): Promise<StoredFile[]> {
   const ids = versions.map((v) => v.id);
   return tx.attachment.findMany({
@@ -834,7 +589,6 @@ async function versionFiles(
       OR: [
         { id: { in: versions.map((v) => v.attachmentId) } },
         { ownerType: AttachmentOwnerType.LEGAL_DOCUMENT_VERSION, ownerId: { in: ids } },
-        ...(withRequestFiles ? [{ legalDocumentVersionId: { in: ids } }] : []),
       ],
     },
     select: { id: true, storageBucket: true, storageKey: true },
@@ -845,99 +599,6 @@ async function versionFiles(
 async function removeStoredFiles(files: StoredFile[]) {
   await Promise.allSettled(files.map((f) => deleteObject(f.storageBucket, f.storageKey)));
 }
-
-/**
- * ลบเอกสารทั้งฉบับถาวร (card "Delete unused legal document", 2026-10-28) — กติกาเดียวกับลบเวอร์ชัน ยกขึ้นมาระดับเอกสาร:
- * ต้องปิดใช้แล้ว (เทียบกับ "ลบฉบับที่ใช้อยู่ไม่ได้") ไม่มีคำขอใดเคยผูกเวอร์ชันไหนของมันไว้ และไม่มีหลักฐานการยอมรับ
- * เอกสารที่ไม่เคยมีใครใช้ไม่มีหลักฐานให้เสีย จึงยืนยันครั้งเดียวเหมือนลบเวอร์ชัน ไม่ต้องพิมพ์ชื่อหรือรหัสผ่าน
- *
- * PDF ที่คำขอฉบับร่างสร้างไว้จากเอกสารนี้ถูกลบไปด้วย ไม่งั้นเหลือแถวที่ชี้เวอร์ชันที่ไม่มีแล้ว — ฉบับร่างนั้นแค่ไม่เห็นเอกสารนี้อีก เหมือนตอนปิดใช้
- * ลบแล้วรหัสและชื่อสั้นว่างให้ใช้ใหม่ได้ ไม่มีอะไรอ้างถึงเอกสารนี้นอกจากแถว audit ที่เก็บ id และรหัสเดิมไว้
- * A0–A4 ลบไม่ได้: `seed:masters` จะสร้างกลับ
- */
-adminLegalDocumentRouter.delete("/legal-documents/:code", async (req, res) => {
-  const code = String(req.params.code ?? "").toUpperCase();
-  const document = await prisma.legalDocument.findUnique({ where: { documentCode: code }, select: documentSelect });
-  if (!document) {
-    res.status(404).json({ error: "not_found", message: "ไม่พบเอกสารรหัสนี้" });
-    return;
-  }
-  if (SEEDED_DOCUMENT_CODES.has(code)) {
-    res.status(409).json({
-      error: "seeded_document",
-      message: `ลบ ${code} ไม่ได้ — A0–A4 เป็นเอกสารตั้งต้นของระบบ ใช้การปิดใช้แทน`,
-    });
-    return;
-  }
-
-  const blockedMessage = {
-    document_active: `ลบ ${code} ไม่ได้ — เอกสารยังเปิดใช้อยู่ ปิดใช้ก่อนแล้วจึงลบ`,
-    document_in_use: `ลบ ${code} ไม่ได้ — มีคำขอใช้เอกสารนี้อยู่ ใช้การปิดใช้แทน`,
-    document_accepted: `ลบ ${code} ไม่ได้ — มีหลักฐานการยอมรับเอกสารนี้เก็บไว้`,
-  } as const;
-
-  let deleted;
-  try {
-    deleted = await prisma.$transaction(async (tx) => {
-      // ล็อกเดียวกับที่เปิด/ปิดใช้ถือ — การเปิดใช้ที่เกิดพร้อมกันต้องรอ ไม่งั้นเอกสารที่เพิ่งเปิดใช้อาจถูกลบใต้มือ
-      await lockScope(tx, document.applicationScope);
-      const current = await tx.legalDocument.findUnique({
-        where: { id: document.id },
-        select: { status: true, versions: { select: { id: true, versionNumber: true, attachmentId: true } } },
-      });
-      if (!current) return { blocked: "not_found" as const };
-      if (current.status === LegalDocumentStatus.ACTIVE) return { blocked: "document_active" as const };
-      const use = (await documentUsage(tx, [document.id])).get(document.id);
-      if (use && use.requests > 0) return { blocked: "document_in_use" as const };
-      if (use && use.acceptances > 0) return { blocked: "document_accepted" as const };
-
-      const files = await versionFiles(tx, current.versions, true);
-      await tx.legalDocumentVersion.deleteMany({ where: { legalDocumentId: document.id } });
-      await tx.legalDocument.delete({ where: { id: document.id } });
-      await tx.attachment.deleteMany({ where: { id: { in: files.map((f) => f.id) } } });
-      return {
-        blocked: null,
-        files,
-        versionNumbers: current.versions.map((v) => v.versionNumber).sort((a, b) => a - b),
-        requestFiles: use?.requestFiles ?? 0,
-      };
-    });
-  } catch (error) {
-    // คำขอที่นำส่งพร้อมกันเขียน snapshot ชี้เวอร์ชันนี้ไว้ก่อนเราลบ — FK ของ request_document_snapshot / legal_acceptance กันไว้
-    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2003") {
-      res.status(409).json({ error: "document_in_use", message: blockedMessage.document_in_use });
-      return;
-    }
-    throw error;
-  }
-
-  if (deleted.blocked === "not_found") {
-    res.status(404).json({ error: "not_found", message: "ไม่พบเอกสารรหัสนี้" });
-    return;
-  }
-  if (deleted.blocked) {
-    res.status(409).json({ error: deleted.blocked, message: blockedMessage[deleted.blocked] });
-    return;
-  }
-
-  await removeStoredFiles(deleted.files);
-
-  await logAudit({
-    action: AuditAction.LEGAL_DOCUMENT_CHANGED,
-    subjectType: AuditSubject.LEGAL_DOCUMENT,
-    subjectId: document.id,
-    before: documentShape(document),
-    metadata: {
-      operation: "DELETE",
-      document_code: code,
-      version_numbers: deleted.versionNumbers,
-      file_count: deleted.files.length,
-      request_file_count: deleted.requestFiles,
-    },
-  });
-
-  res.json({ documentCode: code, message: `ลบเอกสาร ${code} แล้ว` });
-});
 
 // ------------------------------------------------------------------ เวอร์ชัน
 
@@ -985,12 +646,6 @@ adminLegalDocumentRouter.get("/legal-documents/:code/versions", async (req, res)
   ]);
   const names = await personNames(rows.flatMap((v) => [v.publishedBy, v.createdBy]));
   const usage = await usageCounts(rows.map((v) => v.id));
-  const accepted = await prisma.legalAcceptance.groupBy({
-    by: ["legalDocumentVersionId"],
-    where: { legalDocumentVersionId: { in: rows.map((v) => v.id) } },
-    _count: { _all: true },
-  });
-  const acceptedBy = new Map(accepted.map((a) => [a.legalDocumentVersionId, a._count._all]));
 
   res.json({
     document: documentShape(document),
@@ -1006,9 +661,8 @@ adminLegalDocumentRouter.get("/legal-documents/:code/versions", async (req, res)
       /** true = ฉบับที่ใช้อยู่ตอนนี้ */
       isActive: v.status === LegalDocumentVersionStatus.PUBLISHED,
       usageCount: usage.get(v.id) ?? 0,
-      /** ลบถาวรได้ = ไม่ใช่ฉบับที่ใช้อยู่ ไม่มีคำขอผูก และไม่มีหลักฐานการยอมรับ — ตรงกับด่านของ DELETE …/versions/:versionId */
-      canDelete:
-        v.status !== LegalDocumentVersionStatus.PUBLISHED && (usage.get(v.id) ?? 0) === 0 && (acceptedBy.get(v.id) ?? 0) === 0,
+      /** ลบถาวรได้ = ฉบับร่างที่ไม่เคยเผยแพร่ — ตรงกับด่านของ DELETE …/versions/:versionId */
+      canDelete: neverPublished(v),
       filename: v.attachment.originalFileName,
       contentHash: v.contentHash,
       createdAt: v.createdAt,
@@ -1271,9 +925,15 @@ adminLegalDocumentRouter.post("/legal-documents/:code/versions/:versionId/activa
   });
 });
 
+/** ลบได้ = ฉบับร่างที่ไม่เคยเผยแพร่ — เวอร์ชันที่เคยใช้งาน (เผยแพร่แล้ว ซึ่งเป็นตัวสั่งลงนามซ้ำ/ล็อกหน่วยงาน) เก็บไว้ตลอด (BDI 2026-11-23) */
+function neverPublished(v: { status: LegalDocumentVersionStatus; publishedAt: Date | null }) {
+  return v.status === LegalDocumentVersionStatus.DRAFT && v.publishedAt === null;
+}
+
 /**
- * ลบเวอร์ชันถาวร — ได้เฉพาะฉบับที่ไม่ได้ใช้อยู่ ไม่มีคำขอใดผูกไว้ (`request_document_snapshot`) และไม่มีหลักฐานการยอมรับ
- * (`legal_acceptance`) ไฟล์ .docx กับ PDF ที่แปลงไว้ถูกลบจาก storage ด้วย ลบแล้วเลขเวอร์ชันนั้นว่าง อัปโหลดใหม่จะได้เลขถัดจากฉบับสูงสุดที่เหลือ
+ * ลบเวอร์ชันถาวร — ได้เฉพาะฉบับร่างที่ไม่เคยเผยแพร่ (`neverPublished()`) เวอร์ชันที่เคยใช้งานแม้ครั้งเดียวลบไม่ได้ (409 `version_published`)
+ * ด่านคำขอผูก (`request_document_snapshot`) และหลักฐานการยอมรับ (`legal_acceptance`) ยังตรวจซ้ำใน transaction กันข้อมูลเก่า
+ * ไฟล์ .docx กับ PDF ที่แปลงไว้ถูกลบจาก storage ด้วย ลบแล้วเลขเวอร์ชันนั้นว่าง อัปโหลดใหม่จะได้เลขถัดจากฉบับสูงสุดที่เหลือ
  */
 adminLegalDocumentRouter.delete("/legal-documents/:code/versions/:versionId", async (req, res) => {
   const code = String(req.params.code ?? "").toUpperCase();
@@ -1283,8 +943,11 @@ adminLegalDocumentRouter.delete("/legal-documents/:code/versions/:versionId", as
     return;
   }
   const n = version.versionNumber;
-  if (version.status === LegalDocumentVersionStatus.PUBLISHED) {
-    res.status(409).json({ error: "version_active", message: `ลบ Version ${n} ไม่ได้ — เป็นฉบับที่ใช้อยู่ เปลี่ยนไปใช้ฉบับอื่นก่อน` });
+  if (!neverPublished(version)) {
+    res.status(409).json({
+      error: "version_published",
+      message: `ลบ Version ${version.displayVersionNumber} ไม่ได้ — เวอร์ชันที่เคยใช้งานแล้วเก็บไว้เป็นประวัติ ลบได้เฉพาะฉบับร่างที่ยังไม่เคยเผยแพร่`,
+    });
     return;
   }
 
@@ -1297,7 +960,7 @@ adminLegalDocumentRouter.delete("/legal-documents/:code/versions/:versionId", as
     if (requests > 0) return { blocked: "version_in_use" as const };
     if (acceptances > 0) return { blocked: "version_accepted" as const };
 
-    const files = await versionFiles(tx, [version], false);
+    const files = await versionFiles(tx, [version]);
     await tx.legalDocumentVersion.delete({ where: { id: version.id } });
     await tx.attachment.deleteMany({ where: { id: { in: files.map((f) => f.id) } } });
     return { blocked: null, files };

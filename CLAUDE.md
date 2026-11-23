@@ -78,7 +78,7 @@ The spec lives in Notion, not here. `docs/` holds the expanded, buildable versio
   ที่ใช้ได้, การลงนามที่ฝังอยู่ใน `POST /:id/review`, และคำถามที่ยังค้าง
 - `docs/22-legal-document-management.md` — **คำขอถือชุดเอกสารของตัวเองตั้งแต่นำส่ง** (`request_document_snapshot`,
   `documentsForRequest()`, `backfill:document-snapshots` ขึ้น production) และหน้าตั้งค่าเอกสารใน `/console`:
-  เพิ่มเอกสาร เปิด/ปิดใช้ + กติกาต่อหมวด ฉบับร่าง "ใช้ทันที" preview ก่อน/หลัง render บทบาท `BDI_LEGAL_OFFICER`
+  ออกเวอร์ชัน ฉบับร่าง "ใช้ทันที" preview ก่อน/หลัง render บทบาท `BDI_LEGAL_OFFICER` (เพิ่ม/เปิด-ปิดใช้/ลบเอกสาร ตัดออก 2026-11-23)
 - `docs/19-azure-blob-storage.md` — ไฟล์แนบย้ายจาก MinIO ไป **Azure Blob Storage** (2026-08-24):
   สองทางที่ตั้งค่าได้และทางไหนใช้เมื่อไร, Azurite ที่แทน MinIO ในเครื่อง dev, สิ่งที่หายไป
   (หน้าคอนโซล, บริการ init), พอร์ตกับ `new-dev.sh` ที่ยังต้องแก้ตอน merge, และไฟล์เก่าที่
@@ -1552,18 +1552,17 @@ generated — the document that gets pinned must be one the filler has seen. `do
 
 **`/console` → ตั้งค่าเอกสาร is where BDI changes documents, and `BDI_LEGAL_OFFICER` can reach only that section**
 (`requireDocumentAdmin`; the rest of `/api/admin/*` stays `SYSTEM_ADMINISTRATOR`). Routes live in
-`routes/admin-legal-documents.ts` (moved out of `admin.ts`). A document is active (`legal_document.status = ACTIVE`) or not
-(`RETIRED`, or `DRAFT` when created without "apply now"); each `application_scope` must always keep at least one active
-document **with a PUBLISHED version**, and at least one of those must be `is_required` — checked inside a transaction that
-locks the scope's rows, answering 409 `last_active_document` / `no_required_document` / `no_published_version` with a Thai
-reason. `publishVersion()` no longer activates a document as a side effect (an inactive document can publish a version and
-stay inactive), takes `status: "DRAFT"` for "apply now" unticked, and `activateVersion()` publishes a draft. `seed:masters`
-no longer overwrites `name_th` / `shortname` / `legal_notice` / `display_order` on a re-run — they belong to the console now.
-**Only what nobody used can be deleted**, a version or a whole document (card "Delete unused legal document", 2026-10-28):
-no `request_document_snapshot` and no `legal_acceptance` row on it, not the live version / not an active document, and never
-A0–A4 (`SEEDED_DOCUMENT_CODES` — `seed:masters` upserts them back). Both use one confirm dialog; the extra friction asked
-for at first was dropped because there is no evidence to lose. Deleting a document also deletes the PDFs draft requests
-generated from it (`attachment.legal_document_version_id` has no FK). `docs/22` §6.
+`routes/admin-legal-documents.ts` (moved out of `admin.ts`). **The set of documents is fixed** (card "[Enhance] Legal
+Document Management", 2026-11-23): no adding, no activate/deactivate, no deleting a document — in both scopes, and the
+endpoints are gone (`POST /legal-documents`, `DELETE /legal-documents/:code`, `isActive` on `PATCH`), not just the buttons.
+A document changes only by a new version. The dataset scope behaves like the registration scope except that publishing never
+asks anyone to re-sign or locks an organization. `is_required` shows as a disabled checkbox and changes only through `PATCH`, where each scope
+must keep one required document (409 `no_required_document`). `publishVersion()` does not activate a document as a side
+effect, takes `status: "DRAFT"` for "apply now" unticked, and `activateVersion()` publishes a draft. `seed:masters` no
+longer overwrites `name_th` / `shortname` / `legal_notice` / `display_order` on a re-run — they belong to the console now.
+**A version can be deleted only while it is a never-published draft** (`neverPublished()`: `DRAFT` and no `published_at`;
+409 `version_published` otherwise). Once a version has been live — the moment that makes organizations re-sign — it is
+kept for good; the history is view-only. `docs/22`.
 The "after render" preview fills the template with the fixed formal-Thai sample in `lib/legal-preview.ts` and highlights the
 filled text yellow (`fillTemplate(…, { highlight: true })` wraps each value in private-use sentinels, then splits the runs).
 

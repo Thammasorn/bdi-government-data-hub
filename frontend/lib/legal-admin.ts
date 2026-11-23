@@ -33,14 +33,6 @@ export interface LegalDocument {
   activeVersion: LegalVersionSummary | null;
   draftVersionCount: number;
   versionCount: number;
-  /** คำขอที่ผูกเอกสารนี้ไว้ ทุกเวอร์ชันรวมกัน (นับคำขอไม่ซ้ำ) */
-  usageCount: number;
-  /** หลักฐานการยอมรับ ทุกเวอร์ชันรวมกัน */
-  acceptanceCount: number;
-  /** PDF ที่ระบบสร้างไว้ในคำขอจากเอกสารนี้ — ถ้าลบได้ คือไฟล์ของคำขอฉบับร่าง ถูกลบไปด้วย */
-  requestFileCount: number;
-  /** A0–A4 ที่ seed:masters สร้าง — ลบไม่ได้ */
-  isSeeded: boolean;
 }
 
 export interface LegalVersionRow {
@@ -53,7 +45,7 @@ export interface LegalVersionRow {
   /** true = ฉบับที่ใช้อยู่ตอนนี้ */
   isActive: boolean;
   usageCount: number;
-  /** ลบถาวรได้ — ไม่ใช่ฉบับที่ใช้อยู่ ไม่มีคำขอผูก และไม่มีหลักฐานการยอมรับ */
+  /** ลบถาวรได้ — ฉบับร่างที่ไม่เคยเผยแพร่เท่านั้น */
   canDelete: boolean;
   filename: string;
   createdAt: string;
