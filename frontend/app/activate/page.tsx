@@ -73,6 +73,11 @@ function ActivateFlow() {
    * ทันทีที่ผู้ประสานงานของ BDI ระงับคนเดิม — ข้อความจึงต้องบอกให้รอ ไม่ใช่ให้ขอใหม่
    */
   const [occupiedReason, setOccupiedReason] = useState<string | null>(null);
+  /**
+   * ลิงก์ยังใช้ได้ แต่ตอนนี้เปิดใช้งานไม่ได้ด้วยเหตุชั่วคราว — หน่วยงานหรือบัญชีถูกระงับ (คีย์ไม่ถูกเพิกถอน) หรือระบบขัดข้อง
+   * เดิมตกไปเป็น "ลิงก์ใช้งานไม่ได้ … ขอลิงก์คำเชิญใหม่" ทั้งที่ลิงก์เดิมกดซ้ำได้เมื่อเหตุนั้นหมดไป (bug scan ข้อ 65)
+   */
+  const [retryLater, setRetryLater] = useState<string | null>(null);
   const load = useCallback(async () => {
     if (!token) return;
     try {
@@ -82,6 +87,14 @@ function ActivateFlow() {
     } catch (err) {
       if (err instanceof ApiError && err.code === "role_occupied") {
         setOccupiedReason(err.message);
+        return;
+      }
+      if (err instanceof ApiError && (err.code === "organization_frozen" || err.code === "account_suspended")) {
+        setRetryLater(err.message);
+        return;
+      }
+      if (!(err instanceof ApiError) || err.status === 0 || err.status >= 500) {
+        setRetryLater("ระบบขัดข้องชั่วคราว ยังตรวจสอบลิงก์นี้ไม่ได้");
         return;
       }
       setInvalidReason(err instanceof ApiError ? err.message : "ลิงก์ใช้งานไม่ได้");
@@ -94,6 +107,7 @@ function ActivateFlow() {
 
   if (!token) return <KeyEntry />;
   if (occupiedReason) return <SeatOccupied reason={occupiedReason} />;
+  if (retryLater) return <RetryLater reason={retryLater} />;
   if (invalidReason) return <InvalidLink reason={invalidReason} />;
   if (!invitation) return <Spinner className="min-h-screen" />;
 
@@ -336,7 +350,8 @@ function AccountCreationStep({ token, invitation }: { token: string; invitation:
           show({ tone: "error", title: "เปิดใช้งานบัญชีไม่สำเร็จ", detail: err.message });
         }
         // ใบยืนยันตัวตนหมดอายุระหว่างกรอกฟอร์ม — ให้กลับไปยืนยันใหม่แทนที่จะติดค้าง
-        if (err.code === "identity_required") router.refresh();
+        // `router.refresh()` คง state ของหน้าไว้ ฟอร์มนี้จึงค้างอยู่โดยไม่มีปุ่ม ThaID — โหลดหน้าใหม่ทั้งหน้าให้กลับไปขั้นยืนยันตัวตน
+        if (err.code === "identity_required") window.location.reload();
       }
       setSubmitting(false);
     }
@@ -492,6 +507,27 @@ function SeatOccupied({ reason }: { reason: string }) {
           หน่วยงานนี้มีผู้ถือบทบาทนี้ครบตามจำนวนที่กำหนดแล้ว
           ลิงก์คำเชิญของคุณยังใช้ได้อยู่ — เมื่อผู้ดูแลระบบยุติบัญชีของผู้ถือบทบาทคนเดิมแล้ว
           ให้เปิดลิงก์เดิมอีกครั้งได้ทันที ไม่ต้องขอคำเชิญใหม่
+        </p>
+      </div>
+    </AuthLayout>
+  );
+}
+
+function RetryLater({ reason }: { reason: string }) {
+  return (
+    <AuthLayout
+      title="ยังเปิดใช้งานบัญชีไม่ได้ในขณะนี้"
+      description={reason}
+      footer={
+        <button type="button" onClick={() => window.location.reload()} className="font-medium text-navy-700 hover:underline">
+          ลองอีกครั้ง
+        </button>
+      }
+    >
+      <div className="rounded-xl bg-warning-bg p-5">
+        <p className="text-sm leading-relaxed text-ink">
+          ลิงก์คำเชิญของคุณยังใช้ได้อยู่ ไม่ต้องขอคำเชิญใหม่ — เปิดลิงก์เดิมอีกครั้งภายหลัง
+          หากยังไม่ได้ กรุณาติดต่อผู้ประสานงานของ BDI ที่เชิญคุณเข้าระบบ
         </p>
       </div>
     </AuthLayout>

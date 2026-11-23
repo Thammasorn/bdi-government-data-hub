@@ -243,7 +243,10 @@ export const departmentSchema = z
 export const nationalIdSchema = z
   .string()
   .trim()
-  .refine(isValidThaiNationalId, "เลขบัตรประชาชนไม่ถูกต้อง");
+  .refine(isValidThaiNationalId, "เลขบัตรประชาชนไม่ถูกต้อง")
+  // ตัวตรวจตัดขีดกับช่องว่างก่อนคิด checksum ค่าที่เก็บจึงต้องตัดด้วย — ไม่งั้น "1-2345-…" ผ่านการตรวจ
+  // แต่การหาบัญชีจากเลขบัตร (unique) ไม่เจอ และคอลัมน์ 13 ตัวอักษรล้น
+  .transform((value) => value.replace(/\D/g, ""));
 
 /**
  * id ที่อ้างถึงแถวอื่นและรับมาทาง body

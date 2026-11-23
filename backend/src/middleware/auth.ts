@@ -193,6 +193,27 @@ export function requireAdminToken(req: Request, res: Response, next: NextFunctio
 }
 
 /**
+ * คำขอเปลี่ยนข้อมูลที่มาพร้อม session cookie และ `Origin` ของเว็บอื่น — ปฏิเสธก่อนถึง route ใด ๆ (bug scan ข้อ 50)
+ *
+ * cookie เป็น `SameSite=lax` ซึ่งกันได้แค่ข้ามไซต์ host อื่นใต้โดเมนเดียวกันนับเป็นไซต์เดียวกัน ฟอร์ม HTML ธรรมดาบนหน้าใดก็ได้
+ * ในโดเมนนั้นจึงยิง POST พร้อม cookie ของผู้ใช้ได้โดยไม่มี preflight — route ที่ไม่อ่าน body (นำส่งคำขอ, ออกจากระบบทุกเครื่อง)
+ * และ route ที่รับ multipart ทำงานในนามผู้ใช้ทันที ทางของผู้ดูแลระบบกันไว้แล้วใน `adminGuard` ทางของผู้ใช้ทั่วไปยังไม่มี
+ *
+ * ต่างจาก `adminGuard` ตรงเดียว: **ไม่มี `Origin` ผ่าน** เบราว์เซอร์ส่ง `Origin` กับคำขอข้าม origin ที่ไม่ใช่ GET/HEAD เสมอ
+ * คำขอที่ไม่มีจึงมาจากสคริปต์ (สคริปต์ตรวจ API, Postman) ซึ่งไม่ได้ถือ cookie ของคนอื่นอยู่แล้ว และบังคับไปจะทำสคริปต์เหล่านั้นพังหมด
+ */
+export function refuseForeignOrigin(req: Request, res: Response, next: NextFunction) {
+  if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
+  if (!req.cookies?.[SESSION_COOKIE]) return next();
+  const origin = req.header("origin");
+  if (origin === undefined || trustedOrigin(origin)) return next();
+  res.status(403).json({
+    error: "csrf_origin",
+    message: "คำขอนี้ไม่ได้มาจากหน้าเว็บของระบบ — เปิดหน้าเว็บจากที่อยู่ของระบบแล้วลองใหม่",
+  });
+}
+
+/**
  * origin ที่ยอมให้ส่งคำสั่งเปลี่ยนข้อมูลของผู้ดูแลระบบด้วย cookie — ที่ CORS ยอมกับที่อยู่ของหน้าเว็บเอง (`APP_URL`)
  * เทียบทั้ง scheme host และ port (`new URL().origin`) ไม่เทียบ prefix: `https://bdi.thammasorn.org.evil.example` ต้องไม่ผ่าน
  */

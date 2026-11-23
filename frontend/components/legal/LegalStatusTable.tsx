@@ -116,6 +116,12 @@ export function LegalStatusTable({ base = "/legal-documents" }: { base?: string 
     ])
       .then(([current, other]) => {
         if (!alive) return;
+        // หน้าที่ขอเลยหน้าสุดท้ายไปแล้ว (รายการสั้นลงระหว่างที่เปิดอยู่) — server ตอบแถวว่างและ total 0
+        // ถ้าแสดงตามนั้นจะอ่านว่า "ไม่มีเอกสารที่รอดำเนินการ" ทั้งที่ยังมี กลับไปหน้าแรกแล้วโหลดใหม่ (bug scan ข้อ 54)
+        if (current.rows.length === 0 && page > 1) {
+          setPage(1);
+          return;
+        }
         setData(current);
         setCounts(tab === "mine" ? { pending: current.total, all: other.total } : { pending: other.total, all: current.total });
       })

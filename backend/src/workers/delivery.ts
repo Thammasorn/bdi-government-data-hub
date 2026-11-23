@@ -74,10 +74,19 @@ async function claimBatch(): Promise<Claimed[]> {
      WHERE d.id IN (
        SELECT id
          FROM notification.notification_delivery
-        WHERE status IN (${DeliveryStatus.PENDING}::notification."DeliveryStatus",
-                         ${DeliveryStatus.FAILED}::notification."DeliveryStatus")
-          AND scheduled_at <= now()
-          AND (next_retry_at IS NULL OR next_retry_at <= now())
+        WHERE (
+                status IN (${DeliveryStatus.PENDING}::notification."DeliveryStatus",
+                           ${DeliveryStatus.FAILED}::notification."DeliveryStatus")
+            AND scheduled_at <= now()
+            AND (next_retry_at IS NULL OR next_retry_at <= now())
+          )
+          -- แถวที่ถูกหยิบแล้วค้างที่ PROCESSING เกิน 10 นาที = worker ตัวที่หยิบตายหรือถูก restart กลางชุด (bug scan ข้อ 4)
+          -- เดิมไม่มีใครหยิบซ้ำ อีเมลไม่ถูกส่งตลอดไปและกดส่งซ้ำจากหน้าจอก็ไม่ได้ (still_sending) การส่งหนึ่งฉบับมีเพดานเวลา
+          -- ไม่ถึงนาที (lib/mail.ts) แถวที่เก่ากว่านี้จึงไม่มีใครถืออยู่จริง — เหมือนที่ workers/jira.ts ทำกับงานของมัน
+          OR (
+                status = ${DeliveryStatus.PROCESSING}::notification."DeliveryStatus"
+            AND processing_at < now() - interval '10 minutes'
+          )
         ORDER BY scheduled_at
         LIMIT ${BATCH_SIZE}
           FOR UPDATE SKIP LOCKED
@@ -302,10 +311,16 @@ async function tick(): Promise<number> {
   console.log(`[delivery] หยิบงาน ${batch.length} รายการ`);
   for (const row of batch) {
     // แต่ละงานอยู่ใน correlation ของตัวเอง เพื่อให้ audit ตามรอยกลับไปหา request ต้นทางได้
-    await runWithContext(
-      { correlationId: row.correlation_id, sourceComponent: "notification-worker" },
-      () => deliver(row),
-    );
+    try {
+      await runWithContext(
+        { correlationId: row.correlation_id, sourceComponent: "notification-worker" },
+        () => deliver(row),
+      );
+    } catch (err) {
+      // แถวหนึ่งล้ม (เช่นแถว notification ถูกลบไประหว่างทาง หรือฐานข้อมูลสะดุด) ต้องไม่ทิ้งแถวที่เหลือของชุดไว้ที่ PROCESSING
+      console.error("[delivery] ส่งรายการหนึ่งไม่สำเร็จ — ดูบรรทัด [capture] ถัดไป");
+      captureError(err, { tag: "delivery.row" });
+    }
   }
   return batch.length;
 }
@@ -316,6 +331,11 @@ async function tick(): Promise<number> {
  * Prisma ทำ LISTEN ไม่ได้ จึงใช้ `pg` หนึ่งการเชื่อมต่อแยก — ตัดพารามิเตอร์ของ Prisma (`?schema=…`) ออกจาก URL ก่อน
  */
 let wake: (() => void) | null = null;
+/**
+ * มี NOTIFY เข้ามาระหว่างที่ลูปกำลังส่งอีเมลอยู่ (ยังไม่ได้หลับ) — จำไว้แล้วข้ามการหลับรอบถัดไป
+ * เดิมสัญญาณนั้นหายไปเฉย ๆ OTP ที่เข้าคิวระหว่างส่งฉบับอื่นจึงรอครบรอบ 15 วินาที (bug scan ข้อ 63)
+ */
+let wakePending = false;
 let listener: pg.Client | null = null;
 let listening = true;
 
@@ -330,7 +350,10 @@ function connectListener(): void {
     client.end().catch(() => undefined);
     if (listening) setTimeout(connectListener, 5_000);
   };
-  client.on("notification", () => wake?.());
+  client.on("notification", () => {
+    if (wake) wake();
+    else wakePending = true;
+  });
   client.on("error", (err) => {
     console.error("[delivery] การเชื่อมต่อ LISTEN หลุด — ต่อใหม่ใน 5 วินาที (ระหว่างนี้ใช้รอบปกติ)");
     captureError(err, { level: "warning", tag: "delivery.listen" });
@@ -354,6 +377,10 @@ function connectListener(): void {
 
 /** รอจนครบรอบ หรือจนมีอีเมลเข้าคิว แล้วแต่อะไรมาก่อน */
 function sleepUntilWoken(ms: number): Promise<void> {
+  if (wakePending) {
+    wakePending = false;
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     const timer = setTimeout(done, ms);
     function done() {

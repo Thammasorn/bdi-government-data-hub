@@ -58,6 +58,9 @@ export class ApiError extends Error {
  * ไม่เคยขึ้นจอ รหัสอ้างอิงของ 502 จึงไม่มีใครเห็น ยังเข้าคิวรายงาน **ไม่ใส่ก็ไม่ผิด**: คิวของ lib/report-error.ts ตัดสินว่ารหัสไหน
  * ผู้ใช้เห็นจากหน้าเว็บเอง (`queueProxyFailure`) ป้ายนี้แค่บอกว่าไม่ต้องเฝ้าดูรหัสของคำขอนี้
  */
+/** ยิงเมื่อ API ตอบว่าสถานะของหน่วยงานเปลี่ยนไปจากที่หน้าจอรู้ — `SessionProvider` ฟังแล้วโหลด `/api/auth/me` ใหม่ */
+export const SESSION_STALE_EVENT = "bdi:session-stale";
+
 export interface CallOptions {
   background?: boolean;
 }
@@ -94,6 +97,11 @@ async function request<T>(path: string, init: RequestInit = {}, options: CallOpt
     // ไม่ถึง (backend ล่มอยู่) เก็บไว้ส่งหลังคำขอถัดไปที่สำเร็จ ให้รหัสใน toast ค้นเจอได้ (lib/report-error.ts)
     if (res.status === 502 && error.code === "backend_unreachable") {
       queueProxyFailure(error.reference, { background: options.background === true });
+    }
+    // สถานะของหน่วยงานที่หน้าจอถืออยู่ (จาก /api/auth/me) เก่ากว่าของ server — บอก SessionProvider ให้อ่านใหม่
+    // ไม่งั้นปุ่มและป้ายล็อกค้างตามค่าที่โหลดไว้ตอนเปิดแท็บ จนกว่าจะกด F5 (bug scan ข้อ 43)
+    if (res.status === 409 && (error.code === "legal_docs_update_required" || error.code === "organization_frozen")) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event(SESSION_STALE_EVENT));
     }
     throw error;
   }

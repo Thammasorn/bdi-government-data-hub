@@ -248,7 +248,7 @@ export async function checkAddition(
   if (!addition.userCid || !addition.userEmail) {
     return blocked("INCOMPLETE", null, "ข้อมูลยังไม่ครบ");
   }
-  const select = { id: true, email: true, status: true } as const;
+  const select = { id: true, email: true, status: true, suspendedAt: true } as const;
   const [byCid, byEmail] = await Promise.all([
     db.userAccount.findUnique({ where: { cid: addition.userCid }, select }),
     db.userAccount.findUnique({ where: { email: addition.userEmail }, select }),
@@ -292,6 +292,16 @@ export async function checkAddition(
       return blocked("ACTIVE_NO_ROLE", accountId, "บัญชีนี้ใช้งานอยู่แต่ไม่มีบทบาท ผู้ดูแลระบบต้องจัดการบัญชีก่อน");
     }
     case UserAccountStatus.DEACTIVATED:
+      /**
+       * ถูกระงับอยู่ตอนที่ถูกยุติ — การยุติบัญชีไม่ล้าง `suspended_at` (มีแต่ `reinstate` กับการเปิดใช้งานที่ล้าง)
+       *
+       * หน่วยงานยื่นคำขอถอนคนที่ผู้ดูแลระบบระงับไว้ได้ (บัญชีกลายเป็น DEACTIVATED) แล้วยื่นอีกใบเพิ่มเลขบัตรเดิม
+       * ถ้าปล่อยเป็น INVITE_BACK คนนั้นกลับมา ACTIVE ผ่านลิงก์คำเชิญโดยไม่มีผู้ดูแลระบบเกี่ยวข้อง ทั้งที่กติกาคือ
+       * มีแต่ `reinstate` ที่ยกการระงับได้ (bug scan ข้อ 49) ผู้ดูแลระบบยังเชิญกลับเองได้ที่ `/console`
+       */
+      if (byCid.suspendedAt) {
+        return blocked("SUSPENDED", accountId, "บัญชีนี้ถูกระงับไว้ก่อนถูกยุติ ผู้ดูแลระบบต้องเป็นผู้เชิญกลับ");
+      }
       if (await hasValidInvitation(db, accountId)) {
         return blocked("INVITED", accountId, "บุคคลนี้มีคำเชิญค้างอยู่แล้ว");
       }

@@ -29,6 +29,7 @@ import {
   findUsableActivationKey,
   revokeActivationKey,
   ROLE_REPLACED_REASON,
+  RoleConflictError,
   RoleOccupiedError,
   roleSeatTaken,
   usableActivationKeyById,
@@ -834,6 +835,14 @@ authRouter.post("/activate", async (req, res) => {
       });
       return;
     }
+    // บัญชีถือบทบาทอื่นที่ยังใช้งานอยู่ (ผู้ดูแลระบบมอบบทบาทไว้ก่อนเปิดใช้งาน) — ผู้ใช้หนึ่งคนมีได้บทบาทเดียว ตอบให้รู้ว่าต้องติดต่อใคร ไม่ใช่ 500
+    if (err instanceof RoleConflictError) {
+      res.status(409).json({
+        error: "role_conflict",
+        message: "บัญชีนี้มีบทบาทอื่นที่ใช้งานอยู่แล้ว จึงเปิดใช้งานในบทบาทของคำเชิญนี้ไม่ได้ กรุณาติดต่อผู้ดูแลระบบ",
+      });
+      return;
+    }
     // คีย์ถูกเพิกถอนหรือถูกใช้ไประหว่างที่อ่านมากับตอนเขียน — ตอบเหมือนอ่านเจอสถานะนั้นตั้งแต่ต้น
     if (err instanceof ActivationKeyUnusableError) {
       res.status(410).json({ error: err.reason, message: ACTIVATION_FAILURE_MESSAGES[err.reason] });
@@ -1192,7 +1201,7 @@ authRouter.post("/login/verify-otp", async (req, res) => {
     await otpFailed("OTP_LOCKED", { otp_code_id: otp.id, attempts: env.auth.otpMaxAttempts });
     res
       .status(429)
-      .json({ error: "otp_locked", message: "กรอกรหัสผิดเกินจำนวนที่กำหนด กรุณาขอรหัสใหม่" });
+      .json({ error: "otp_locked", message: "กรอกรหัสผิดเกินจำนวนที่กำหนด กรุณาเข้าสู่ระบบด้วยรหัสผ่านอีกครั้ง" });
     return;
   }
   if (!(await bcrypt.compare(parsed.data.code, otp.codeHash))) {
@@ -1202,7 +1211,7 @@ authRouter.post("/login/verify-otp", async (req, res) => {
     await otpFailed("OTP_INVALID", { otp_code_id: otp.id, attempts_left: Math.max(left, 0) });
     res.status(400).json({
       error: "otp_invalid",
-      message: left > 0 ? `รหัสไม่ถูกต้อง เหลืออีก ${left} ครั้ง` : "รหัสไม่ถูกต้อง กรุณาขอรหัสใหม่",
+      message: left > 0 ? `รหัสไม่ถูกต้อง เหลืออีก ${left} ครั้ง` : "รหัสไม่ถูกต้องครบจำนวนครั้งที่กำหนด กรุณาเข้าสู่ระบบด้วยรหัสผ่านอีกครั้ง",
     });
     return;
   }

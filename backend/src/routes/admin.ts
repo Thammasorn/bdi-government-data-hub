@@ -13,6 +13,7 @@ import {
 } from "@prisma/client";
 
 import { prisma } from "../db.js";
+import { catchUpReacceptance } from "../lib/legal-reacceptance.js";
 import { representativeSummary } from "../lib/representative-change.js";
 import { adminActorId } from "../lib/context.js";
 import { fullNameTh } from "../lib/person-name.js";
@@ -818,9 +819,25 @@ function organizationStatusRoute(change: OrganizationStatusChange) {
       metadata: { reason: parsed.data.reason, organization_code: organization.organizationCode },
     });
 
+    /**
+     * เปิดใช้อีกครั้ง — ตามเปิดงานลงนามของเอกสารกฎหมายที่เผยแพร่เวอร์ชันใหม่ระหว่างที่หน่วยงานถูกยุติอยู่
+     * การเผยแพร่เลือกเฉพาะหน่วยงานที่ ACTIVE/SUSPENDED หน่วยงานที่ INACTIVE ตอนนั้นจึงไม่เคยถูกขอให้ลงนาม (bug scan ข้อ 41)
+     */
+    const reacceptanceOpened =
+      change === "reactivate" && updated.status === OrganizationStatus.ACTIVE
+        ? await catchUpReacceptance({ organizationId: organization.id, actorId })
+        : 0;
+
     res.json({
-      organization: await toAdminOrganizationShape(updated),
-      warnings: change === "reactivate" ? [] : await organizationLeftovers(organization.id),
+      organization: await toAdminOrganizationShape(
+        reacceptanceOpened > 0 ? await prisma.organization.findUniqueOrThrow({ where: { id: organization.id } }) : updated,
+      ),
+      warnings:
+        change === "reactivate"
+          ? reacceptanceOpened > 0
+            ? [`มีเอกสารกฎหมายเวอร์ชันใหม่ ${reacceptanceOpened} ฉบับที่หน่วยงานยังไม่ได้ลงนาม — หน่วยงานทำรายการชุดข้อมูลไม่ได้จนกว่าจะลงนามครบ`]
+            : []
+          : await organizationLeftovers(organization.id),
     });
   };
 }
@@ -1817,7 +1834,10 @@ const newChoiceSchema = z.object({
     .string({ error: "กรุณาระบุรหัสของตัวเลือก" })
     .trim()
     .min(1, "กรุณาระบุรหัสของตัวเลือก")
-    .max(16, "รหัสต้องยาวไม่เกิน 16 ตัวอักษร"),
+    .max(16, "รหัสต้องยาวไม่เกิน 16 ตัวอักษร")
+    // ชื่อ placeholder `{{tick.<field>.<code>}}` รับได้แค่ตัวอักษรชุดนี้ และค่าที่เลือกได้หลายข้อเก็บคั่นด้วย ","
+    // รหัสที่มีขีด ช่องว่าง ภาษาไทย หรือจุลภาคจึงใช้ในเอกสารไม่ได้เลย และลบออกทีหลังไม่ได้ (bug scan ข้อ 66)
+    .regex(/^[A-Za-z0-9_]+$/, "รหัสใช้ได้เฉพาะ A–Z a–z 0–9 และ _"),
   labelTh: z
     .string({ error: "กรุณาระบุป้ายภาษาไทยของตัวเลือก" })
     .trim()

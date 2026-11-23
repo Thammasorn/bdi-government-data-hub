@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import {
   createContext,
   useCallback,
@@ -11,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { ApiError, SESSION_STALE_EVENT, api } from "@/lib/api";
 import type { Role } from "@/lib/status";
 
 export interface SessionUser {
@@ -197,6 +198,34 @@ export function SessionProvider({
     announceIdentity(user);
   }, [user, loading]);
 
+  /**
+   * โหลดตัวตนใหม่เมื่อ API บอกว่าสถานะของหน่วยงานเปลี่ยน (409 ล็อกจากเอกสารกฎหมาย / หน่วยงานถูกระงับ) และเมื่อเปลี่ยนหน้า
+   *
+   * เปลี่ยนหน้าในเว็บ (กดจากกระดิ่ง "หน่วยงานกลับมาใช้งานได้ตามปกติ", เมนู) ไม่โหลดหน้าใหม่ จึงไม่มีอะไรอ่าน `/api/auth/me` อีก
+   * อ่านซ้ำอย่างมากทุก `RECHECK_INTERVAL_MS` — คำขอเดียวและเบา ไม่ใช่การ poll
+   */
+  const pathname = usePathname();
+  const lastRefreshRef = useRef(0);
+  useEffect(() => {
+    if (!hasSessionCookie) return;
+    const reload = (force: boolean) => {
+      if (!userRef.current || changedRef.current) return;
+      if (!force && Date.now() - lastRefreshRef.current < RECHECK_INTERVAL_MS) return;
+      lastRefreshRef.current = Date.now();
+      void api
+        .get<{ user: SessionUser }>("/api/auth/me", { background: true })
+        .then((data) => {
+          const current = userRef.current;
+          if (current && !changedRef.current && data.user.id === current.id) setUser(data.user);
+        })
+        .catch(() => undefined);
+    };
+    reload(false);
+    const onStale = () => reload(true);
+    window.addEventListener(SESSION_STALE_EVENT, onStale);
+    return () => window.removeEventListener(SESSION_STALE_EVENT, onStale);
+  }, [pathname, hasSessionCookie]);
+
   // แท็บอื่นประกาศตัวตนใหม่ — รู้ได้ภายในไม่ถึงวินาที โดยไม่ต้องยิง API
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
@@ -233,7 +262,18 @@ export function SessionProvider({
         .get<{ user: SessionUser }>("/api/auth/me")
         .then((data) => {
           const current = userRef.current;
-          if (!current || changedRef.current || data.user.id === current.id) return;
+          if (!current || changedRef.current) return;
+          if (data.user.id === current.id) {
+            /**
+             * คนเดิม — เก็บค่าที่เพิ่งอ่านมาด้วย ไม่ใช่เทียบ id แล้วทิ้ง
+             *
+             * บทบาท สถานะหน่วยงาน และการล็อกจากเอกสารกฎหมาย (`organization.accessStatus`) เปลี่ยนได้ระหว่างที่แท็บเปิดค้าง
+             * เดิมค่าพวกนี้ถูกโหลดครั้งเดียวตอนเปิดหน้า หลัง BDI อนุมัติการลงนามแล้วผู้ประสานงานจึงยังเห็นป้าย
+             * "มีเอกสารกฎหมายเวอร์ชันใหม่ที่ต้องลงนาม" และไม่มีปุ่มแก้ไข/นำส่ง จนกว่าจะกด F5 (bug scan ข้อ 43)
+             */
+            setUser(data.user);
+            return;
+          }
           setChanged({
             previousName: sessionUserName(current),
             nextName: sessionUserName(data.user),

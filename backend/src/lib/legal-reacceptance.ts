@@ -35,6 +35,7 @@ import type { Response } from "express";
 
 import { prisma } from "../db.js";
 import { AuditAction, AuditSubject, logAudit } from "./audit.js";
+import { captureError } from "./error-capture.js";
 import { activeAssignmentWhere, roleIdByCode } from "./iam.js";
 import { buildJourneyProgress, LEGAL_DOCS_CHANGED_REASON } from "./journey-steps.js";
 import { pinRequestDocuments, skippedDocumentCodes } from "./legal.js";
@@ -70,6 +71,53 @@ const PENDING: OrganizationLegalApprovalStatus[] = [
   OrganizationLegalApprovalStatus.PENDING_ORG_APPROVAL,
   OrganizationLegalApprovalStatus.PENDING_BDI_APPROVAL,
 ];
+
+/**
+ * ล็อกแถวหน่วยงานไว้จนจบทรานแซกชัน — ทุกทางที่ตั้งหรือปลด `access_status` ต้องเรียกก่อนอ่านงานค้าง
+ *
+ * ไม่มีล็อกนี้ สองคำสั่งอนุมัติของหน่วยงานเดียวกันที่กดพร้อมกันต่างเห็นงานของอีกฝั่งยัง "ค้าง" (READ COMMITTED)
+ * จึงไม่มีฝั่งไหนปลดล็อก แล้วหน่วยงานค้างที่ LEGAL_DOCS_UPDATE_REQUIRED โดยไม่มีงานเหลือให้กด (bug scan ข้อ 37)
+ * แบบเดียวกับที่ `evaluateChangeRequest()` ของคำขอเปลี่ยนผู้แทนล็อกหน่วยงานก่อนนับ
+ */
+async function lockOrganization(tx: Prisma.TransactionClient, organizationId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM organization.organization WHERE id = ${organizationId}::uuid FOR UPDATE`;
+}
+
+/**
+ * ลายมือชื่อของ**คำขอลงทะเบียน**ที่ไม่มีผล (alias `la`) — คำขอนั้นไม่ได้รับอนุมัติ หรือเป็นของรอบที่ถูกส่งกลับ/ยกเลิกไปแล้ว
+ *
+ * `legal_acceptance` ไม่เคยถูกลบเมื่อรอบถูกล้าง (เป็นหลักฐาน) ผู้มีอำนาจที่เห็นชอบ A3 ในรอบแรกแล้วกด "ไม่เกี่ยวข้อง"
+ * ในรอบที่อนุมัติจริง จึงยังมีแถวของ A3 ค้างอยู่ — ถ้านับ หน่วยงานนั้นจะถูกล็อกด้วยเอกสารที่ตัวเองข้าม และขอเข้าร่วมไม่ได้
+ * (bug scan ข้อ 38) กติกาเดียวกับ `lastVoidSequence()` ใน lib/legal.ts: แถว RETURNED หรือ CANCELLED ที่ลำดับไม่ต่ำกว่าด่านลงนาม
+ */
+const VOIDED_REGISTRATION_ACCEPTANCE = Prisma.sql`(
+  la.subject_type = 'ORGANIZATION_REGISTRATION_REQUEST' AND (
+    NOT EXISTS (
+      SELECT 1 FROM organization.organization_registration_request r
+       WHERE r.id = la.subject_id AND r.status = 'APPROVED'
+    )
+    OR EXISTS (
+      SELECT 1 FROM review.review_task t
+        JOIN review.review_task x ON x.subject_type = t.subject_type AND x.subject_id = t.subject_id
+       WHERE t.id = la.review_task_id
+         AND (x.result = 'RETURNED' OR x.status = 'CANCELLED')
+         AND x.sequence_number >= t.sequence_number
+    )
+  )
+)`;
+
+/** id ของ `legal_acceptance` ของเอกสารนี้ที่มาจากรอบคำขอลงทะเบียนที่ไม่มีผล — ทุกที่ที่ถามว่า "หน่วยงานมีเอกสารนี้มีผลไหม" ตัดออก */
+async function voidedRegistrationAcceptanceIds(documentId: string, organizationId: string | null = null): Promise<string[]> {
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT la.id
+      FROM legal.legal_acceptance la
+      JOIN legal.legal_document_version v ON v.id = la.legal_document_version_id
+     WHERE v.legal_document_id = ${documentId}::uuid
+       AND (${organizationId}::uuid IS NULL OR la.organization_id = ${organizationId}::uuid)
+       AND ${VOIDED_REGISTRATION_ACCEPTANCE}
+  `);
+  return rows.map((r) => r.id);
+}
 
 // ------------------------------------------------------------------ ด่านล็อก
 
@@ -116,6 +164,7 @@ async function openApproval(
     actorId: string;
   },
 ): Promise<{ id: string; locked: boolean } | null> {
+  await lockOrganization(tx, params.organizationId);
   const open = await tx.organizationLegalApproval.findMany({
     where: { organizationId: params.organizationId, legalDocumentId: params.legalDocumentId, status: { in: PENDING } },
     select: { id: true, legalDocumentVersionId: true },
@@ -181,6 +230,8 @@ export interface ReacceptanceSummary {
   failed: number;
   registrationsRefreshed: number;
   registrationsReopened: number;
+  /** คำขอลงทะเบียนที่เปลี่ยนชุดเอกสารไม่สำเร็จ — รันซ้ำได้ */
+  registrationsFailed: number;
 }
 
 /**
@@ -197,6 +248,7 @@ export async function startReacceptance(params: {
     failed: 0,
     registrationsRefreshed: 0,
     registrationsReopened: 0,
+    registrationsFailed: 0,
   };
   const version = await prisma.legalDocumentVersion.findUnique({
     where: { id: params.versionId },
@@ -206,21 +258,24 @@ export async function startReacceptance(params: {
       versionNumber: true,
       requiresReacceptance: true,
       status: true,
-      legalDocument: { select: { applicationScope: true } },
+      legalDocument: { select: { applicationScope: true, status: true } },
     },
   });
+  // เอกสารที่ปิดใช้อยู่เผยแพร่เวอร์ชันได้ แต่ไม่อยู่ในชุดเอกสารของใคร — ไม่ล็อกหน่วยงานและไม่ย้อนคำขอด้วยเอกสารที่เลิกใช้แล้ว
   if (
     !version ||
     !version.requiresReacceptance ||
     version.status !== LegalDocumentVersionStatus.PUBLISHED ||
-    version.legalDocument.applicationScope !== REGISTRATION_SCOPE
+    version.legalDocument.applicationScope !== REGISTRATION_SCOPE ||
+    version.legalDocument.status !== LegalDocumentStatus.ACTIVE
   ) {
     return summary;
   }
 
-  const registrations = await applyToOpenRegistrations(params.actorId, version.legalDocumentId);
+  const registrations = await applyToOpenRegistrations(params.actorId, version.legalDocumentId, version.id);
   summary.registrationsRefreshed = registrations.refreshed;
   summary.registrationsReopened = registrations.reopened;
+  summary.registrationsFailed = registrations.failed;
 
   const previous = await prisma.legalDocumentVersion.findFirst({
     where: { legalDocumentId: version.legalDocumentId, versionNumber: { lt: version.versionNumber } },
@@ -241,8 +296,10 @@ export async function startReacceptance(params: {
     },
     select: { id: true },
   });
+  const voidedRounds = await voidedRegistrationAcceptanceIds(version.legalDocumentId);
   const signers = await prisma.legalAcceptance.findMany({
     where: {
+      id: { notIn: voidedRounds },
       legalDocumentVersion: { legalDocumentId: version.legalDocumentId },
       organization: { status: { in: [OrganizationStatus.ACTIVE, OrganizationStatus.SUSPENDED] } },
       NOT: { subjectId: { in: notInForce.map((a) => a.id) } },
@@ -274,7 +331,11 @@ export async function startReacceptance(params: {
     (
       await prisma.legalAcceptance.findMany({
         // ลายมือชื่อที่มีผลเท่านั้น — ของงานที่ยังรอหรือถูกยกเลิกไม่นับ (กติกาเดียวกับ `signers`)
-        where: { legalDocumentVersionId: version.id, NOT: { subjectId: { in: notInForce.map((a) => a.id) } } },
+        where: {
+          id: { notIn: voidedRounds },
+          legalDocumentVersionId: version.id,
+          NOT: { subjectId: { in: notInForce.map((a) => a.id) } },
+        },
         distinct: ["organizationId"],
         select: { organizationId: true },
       })
@@ -311,13 +372,33 @@ export async function startReacceptance(params: {
       continue;
     }
     summary.organizations += 1;
+    await announceOpened({ organizationId, opened, lock, versionId: version.id });
+  }
 
+  return summary;
+}
+
+/**
+ * หลัง commit ของงานลงนามหนึ่งงาน: audit และแจ้งหน่วยงาน
+ *
+ * ล้มเหลวตรงนี้ต้องไม่หยุดหน่วยงานที่เหลือ — เดิม `notifyUsers()` โยน error ออกจากลูปของ `startReacceptance()`
+ * หน่วยงานถัดไปจึงไม่ถูกล็อกและไม่ถูกขอให้ลงนาม ทั้งที่เวอร์ชันเผยแพร่ไปแล้ว (bug scan ข้อ 39) งานถูกเปิดแล้ว
+ * หน่วยงานเห็นได้ที่หน้าสถานะเอกสาร จึงจดไว้แล้วไปต่อ
+ */
+async function announceOpened(params: {
+  organizationId: string;
+  opened: { id: string; locked: boolean };
+  lock: boolean;
+  versionId: string;
+}): Promise<void> {
+  const { organizationId, opened, lock } = params;
+  try {
     await logAudit({
       action: AuditAction.LEGAL_REACCEPTANCE_STARTED,
       subjectType: AuditSubject.ORGANIZATION_LEGAL_APPROVAL,
       subjectId: opened.id,
       organizationId,
-      after: { legalDocumentVersionId: version.id },
+      after: { legalDocumentVersionId: params.versionId },
       metadata: { reason: "NEW_LEGAL_VERSION" },
     });
     if (opened.locked) {
@@ -333,21 +414,84 @@ export async function startReacceptance(params: {
     const members = await organizationMemberIds(organizationId);
     const notice = { subjectType: SUBJECT, subjectId: opened.id, organizationId };
     // ข้อความถึงผู้ประสานงานบอกว่าหน่วยงานถูกล็อก — คำขอเข้าร่วมที่ย้ายไปเวอร์ชันใหม่ไม่ล็อก จึงแจ้งเฉพาะผู้มีอำนาจ
-    if (lock) await notifyUsers(members.users, {
-      ...notice,
-      type: NotificationType.LEGAL_REACCEPTANCE_REQUESTED_OFFICER,
-      title: "มีเอกสารกฎหมายเวอร์ชันใหม่ รอผู้มีอำนาจอนุมัติของหน่วยงาน",
-      message: "หน่วยงานทำรายการชุดข้อมูลไม่ได้จนกว่าผู้มีอำนาจอนุมัติของหน่วยงานจะลงนามเอกสารเวอร์ชันใหม่",
-    });
+    if (lock) {
+      await notifyUsers(members.users, {
+        ...notice,
+        type: NotificationType.LEGAL_REACCEPTANCE_REQUESTED_OFFICER,
+        title: "มีเอกสารกฎหมายเวอร์ชันใหม่ รอผู้มีอำนาจอนุมัติของหน่วยงาน",
+        message: "หน่วยงานทำรายการชุดข้อมูลไม่ได้จนกว่าผู้มีอำนาจอนุมัติของหน่วยงานจะลงนามเอกสารเวอร์ชันใหม่",
+      });
+    }
     await notifyUsers(members.approvers, {
       ...notice,
       type: NotificationType.LEGAL_REACCEPTANCE_REQUESTED_APPROVER,
       title: "มีเอกสารกฎหมายเวอร์ชันใหม่ ให้ดำเนินการอนุมัติ",
       message: "กรุณาอ่านและลงนามเอกสารกฎหมายเวอร์ชันใหม่ของหน่วยงาน",
     });
+  } catch (error) {
+    console.error("[legal-reacceptance] เปิดงานลงนามแล้ว แต่แจ้งหน่วยงานไม่สำเร็จ", organizationId);
+    captureError(error, { tag: "legal-reacceptance.announce" });
   }
+}
 
-  return summary;
+/**
+ * เปิดงานลงนามที่หน่วยงานหนึ่งแห่งยังขาด — เอกสารของคำขอลงทะเบียนที่หน่วยงานมีผลอยู่ แต่เวอร์ชันที่เผยแพร่ใหม่กว่า
+ *
+ * `startReacceptance()` เลือกเฉพาะหน่วยงานที่ ACTIVE/SUSPENDED ณ ตอนเผยแพร่ สองกรณีจึงหลุด (bug scan ข้อ 40, 41):
+ * หน่วยงานที่ถูกยุติอยู่ตอนนั้นแล้วเปิดใช้ใหม่ภายหลัง และหน่วยงานที่เพิ่งได้รับอนุมัติคำขอลงทะเบียนด้วยลายมือชื่อบนเวอร์ชันเก่า
+ * (การเผยแพร่ชนกับการลงนามพอดี) เรียกหลัง commit ของการเปิดใช้/อนุมัตินั้น — งานค้างของเวอร์ชันเก่าถูกยกเลิกใน `openApproval()`
+ */
+export async function catchUpReacceptance(params: { organizationId: string; actorId: string }): Promise<number> {
+  const documents = await prisma.legalDocument.findMany({
+    where: { applicationScope: REGISTRATION_SCOPE, status: LegalDocumentStatus.ACTIVE },
+    select: { id: true },
+  });
+  let openedCount = 0;
+  for (const document of documents) {
+    try {
+      const latest = await prisma.legalDocumentVersion.findFirst({
+        where: { legalDocumentId: document.id, status: LegalDocumentVersionStatus.PUBLISHED },
+        orderBy: { versionNumber: "desc" },
+        select: { id: true, versionNumber: true },
+      });
+      if (!latest) continue;
+      const inForce = await prisma.legalAcceptance.findMany({
+        where: {
+          id: { notIn: await voidedRegistrationAcceptanceIds(document.id, params.organizationId) },
+          organizationId: params.organizationId,
+          legalDocumentVersion: { legalDocumentId: document.id },
+          NOT: { subjectId: { in: await notInForceApprovalIds(params.organizationId, document.id) } },
+        },
+        select: { legalDocumentVersionId: true },
+      });
+      // ไม่เคยมีเอกสารนี้มีผล (A3 ที่ข้ามไว้) หรือมีเวอร์ชันล่าสุดแล้ว — ไม่มีอะไรต้องตาม
+      if (inForce.length === 0 || inForce.some((a) => a.legalDocumentVersionId === latest.id)) continue;
+      const previous = await prisma.legalDocumentVersion.findFirst({
+        where: { legalDocumentId: document.id, versionNumber: { lt: latest.versionNumber } },
+        orderBy: { versionNumber: "desc" },
+        select: { id: true },
+      });
+      const opened = await prisma.$transaction((tx) =>
+        openApproval(tx, {
+          organizationId: params.organizationId,
+          legalDocumentId: document.id,
+          versionId: latest.id,
+          previousVersionId: previous?.id ?? null,
+          requestedByUserId: null,
+          lock: true,
+          actorId: params.actorId,
+        }),
+      );
+      if (!opened) continue;
+      openedCount += 1;
+      await announceOpened({ organizationId: params.organizationId, opened, lock: true, versionId: latest.id });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") continue;
+      console.error("[legal-reacceptance] ตามเปิดงานลงนามไม่สำเร็จ", params.organizationId);
+      captureError(error, { tag: "legal-reacceptance.catch-up" });
+    }
+  }
+  return openedCount;
 }
 
 // ------------------------------------------------------------------ คำขอลงทะเบียนที่ยังเปิดอยู่
@@ -361,18 +505,30 @@ async function applyToOpenRegistrations(
   actorId: string,
   /** เอกสารที่เปลี่ยน — คำขอที่ผู้มีอำนาจกด "ไม่เกี่ยวข้อง" กับเอกสารนี้ในรอบนี้ไม่ถูกส่งกลับ (A3 ที่ข้ามไว้) */
   legalDocumentId: string,
-): Promise<{ refreshed: number; reopened: number }> {
+  /** เวอร์ชันที่เพิ่งเผยแพร่ — คำขอที่ชุดเอกสารมีเวอร์ชันนี้อยู่แล้วไม่ถูกแตะซ้ำ (รันซ้ำได้ผลเดิม) */
+  versionId: string,
+): Promise<{ refreshed: number; reopened: number; failed: number }> {
   const changed = await prisma.legalDocument.findUnique({ where: { id: legalDocumentId }, select: { documentCode: true } });
   const open = await prisma.organizationRegistrationRequest.findMany({
     where: { status: { in: [RequestStatus.SUBMITTED, RequestStatus.UNDER_REVIEW] } },
     select: { id: true, organizationId: true },
   });
   let refreshed = 0;
+  let failed = 0;
   const reopened: Array<{ id: string; organizationId: string }> = [];
   for (const request of open) {
-    const outcome = await prisma.$transaction(async (tx) => {
+    let outcome: "none" | "refreshed" | "reopened";
+    try {
+      outcome = await prisma.$transaction(async (tx) => {
+      // ล็อกแถวคำขอก่อนอ่านด่าน — การลงนามหรือนำส่งที่กำลังเขียนคำขอนี้ต้อง commit ก่อน หรือรอทรานแซกชันนี้ (bug scan ข้อ 40)
+      await tx.$queryRaw`SELECT id FROM organization.organization_registration_request WHERE id = ${request.id}::uuid FOR UPDATE`;
       const gate = await activeTask(tx, REGISTRATION, request.id);
       if (!gate) return "none" as const;
+      // ชุดเอกสารของคำขอมีเวอร์ชันนี้แล้ว (นำส่งหลังเผยแพร่ หรือคำสั่งนี้ถูกรันซ้ำ) — ไม่ย้อนคำขอที่ลงนามเวอร์ชันนี้ไปแล้ว
+      const pinned = await tx.requestDocumentSnapshot.count({
+        where: { subjectType: REGISTRATION, subjectId: request.id, legalDocumentVersionId: versionId },
+      });
+      if (pinned > 0) return "none" as const;
       if (gate.taskType === ReviewTaskType.BDI_FINAL_APPROVAL) {
         // ผู้มีอำนาจระบุว่าเอกสารนี้ไม่เกี่ยวข้องตอนลงนามรอบนี้ (A3 optional) — ฉบับใหม่ของมันไม่เปลี่ยนสิ่งที่เขาอนุมัติ ไม่ต้องย้อน
         if (changed && (await skippedDocumentCodes(tx, { subjectType: REGISTRATION, subjectId: request.id })).has(changed.documentCode)) {
@@ -420,7 +576,14 @@ async function applyToOpenRegistrations(
         return "refreshed" as const;
       }
       return "none" as const;
-    });
+      });
+    } catch (error) {
+      // คำขอหนึ่งล้มไม่ลากคำขอและหน่วยงานที่เหลือ — เดิม error ตรงนี้ทำให้ทั้งคำสั่งเผยแพร่หยุดกลางทาง (bug scan ข้อ 39)
+      failed += 1;
+      console.error("[legal-reacceptance] เปลี่ยนชุดเอกสารของคำขอลงทะเบียนไม่สำเร็จ", request.id);
+      captureError(error, { tag: "legal-reacceptance.registration" });
+      continue;
+    }
     if (outcome === "refreshed") refreshed += 1;
     if (outcome === "reopened") reopened.push(request);
     if (outcome !== "none") {
@@ -435,17 +598,21 @@ async function applyToOpenRegistrations(
   }
 
   for (const request of reopened) {
-    const members = await organizationMemberIds(request.organizationId);
-    await notifyUsers([...members.users, ...members.approvers], {
-      type: NotificationType.REGISTRATION_DOCUMENTS_CHANGED,
-      title: "เอกสารมีการเปลี่ยนแปลง ต้องอนุมัติใหม่อีกครั้ง",
-      message: "BDI เปลี่ยนเวอร์ชันเอกสารกฎหมายระหว่างที่คำขอลงทะเบียนรอการอนุมัติ ผู้มีอำนาจอนุมัติของหน่วยงานต้องอนุมัติคำขออีกครั้ง",
-      subjectType: REGISTRATION,
-      subjectId: request.id,
-      organizationId: request.organizationId,
-    });
+    try {
+      const members = await organizationMemberIds(request.organizationId);
+      await notifyUsers([...members.users, ...members.approvers], {
+        type: NotificationType.REGISTRATION_DOCUMENTS_CHANGED,
+        title: "เอกสารมีการเปลี่ยนแปลง ต้องอนุมัติใหม่อีกครั้ง",
+        message: "BDI เปลี่ยนเวอร์ชันเอกสารกฎหมายระหว่างที่คำขอลงทะเบียนรอการอนุมัติ ผู้มีอำนาจอนุมัติของหน่วยงานต้องอนุมัติคำขออีกครั้ง",
+        subjectType: REGISTRATION,
+        subjectId: request.id,
+        organizationId: request.organizationId,
+      });
+    } catch (error) {
+      captureError(error, { tag: "legal-reacceptance.registration-notice" });
+    }
   }
-  return { refreshed, reopened: reopened.length };
+  return { refreshed, reopened: reopened.length, failed };
 }
 
 // ------------------------------------------------------------------ เอกสาร optional
@@ -548,6 +715,7 @@ export async function joinableVersion(params: { organizationId: string; legalDoc
   // ลายมือชื่อที่มีผลเท่านั้น — ของงานที่ถูกยกเลิกก่อน BDI อนุมัติไม่นับ ไม่งั้นหน่วยงานนั้นขอเข้าร่วมใหม่ไม่ได้อีกเลย
   const signed = await prisma.legalAcceptance.count({
     where: {
+      id: { notIn: await voidedRegistrationAcceptanceIds(document.id, params.organizationId) },
       organizationId: params.organizationId,
       legalDocumentVersion: { legalDocumentId: document.id },
       NOT: { subjectId: { in: await notInForceApprovalIds(params.organizationId, document.id) } },
@@ -585,6 +753,16 @@ async function signerSnapshot(db: Db, userAccountId: string) {
   };
 }
 
+/**
+ * งานลงนามของเวอร์ชันที่ถูกแทนที่แล้วลงนามหรืออนุมัติไม่ได้ — ปกติงานแบบนั้นถูกยกเลิกตอนเผยแพร่ แต่หน่วยงานที่ถูกยุติอยู่ตอนนั้น
+ * ไม่ถูกเลือก งานเก่าจึงค้างมาจนเปิดใช้ใหม่ ลงนามได้ และปลดล็อกหน่วยงานบนเวอร์ชันที่เลิกใช้ไปแล้ว (bug scan ข้อ 41)
+ */
+function assertVersionCurrent(status: LegalDocumentVersionStatus): void {
+  if (status !== LegalDocumentVersionStatus.PUBLISHED) {
+    throw new WorkflowError("stale_documents", "เอกสารมีเวอร์ชันใหม่แล้ว งานลงนามนี้ใช้ไม่ได้ กรุณาโหลดหน้ารายการอีกครั้ง", 400);
+  }
+}
+
 /** ผู้มีอำนาจอนุมัติของหน่วยงานลงนาม (ด่าน ORGANIZATION_APPROVAL) — ติ๊กอ่านแล้วกดเห็นชอบในกล่องลงนามเดิม */
 export async function signReacceptance(
   params: SignInput & { attestationText: string; attestedAt: Date },
@@ -602,9 +780,16 @@ async function signApprovalInTx(
   {
     const approval = await tx.organizationLegalApproval.findUnique({
       where: { id: params.approvalId },
-      select: { id: true, status: true, organizationId: true, legalDocumentVersionId: true },
+      select: {
+        id: true,
+        status: true,
+        organizationId: true,
+        legalDocumentVersionId: true,
+        legalDocumentVersion: { select: { status: true } },
+      },
     });
     if (!approval) throw new WorkflowError("not_found", "ไม่พบงานลงนามนี้", 404);
+    assertVersionCurrent(approval.legalDocumentVersion.status);
     if (!(await isActiveApproverOf(tx, params.userAccountId, approval.organizationId))) {
       throw new WorkflowError("forbidden", "เฉพาะผู้มีอำนาจอนุมัติของหน่วยงานนี้เท่านั้นที่ลงนามได้", 403);
     }
@@ -704,10 +889,14 @@ export async function approveReacceptance(params: SignInput): Promise<{ unlocked
         organizationId: true,
         legalDocumentId: true,
         legalDocumentVersionId: true,
+        legalDocumentVersion: { select: { status: true } },
         orgApprovalReviewTask: { select: { completedBy: true } },
       },
     });
     if (!approval) throw new WorkflowError("not_found", "ไม่พบงานลงนามนี้", 404);
+    assertVersionCurrent(approval.legalDocumentVersion.status);
+    // ล็อกหน่วยงานก่อนนับงานค้าง — สองคำสั่งอนุมัติพร้อมกันต้องเห็นผลของกันและกัน (bug scan ข้อ 37)
+    await lockOrganization(tx, approval.organizationId);
     const task = await activeTask(tx, SUBJECT, approval.id);
     if (approval.status !== OrganizationLegalApprovalStatus.PENDING_BDI_APPROVAL || task?.taskType !== ReviewTaskType.BDI_FINAL_APPROVAL) {
       throw new WorkflowError("task_closed", TASK_TAKEN_MESSAGE, 409);
@@ -870,6 +1059,7 @@ export async function previousSignedVersion(params: { organizationId: string; le
   });
   const acceptance = await prisma.legalAcceptance.findFirst({
     where: {
+      id: { notIn: await voidedRegistrationAcceptanceIds(params.legalDocumentId, params.organizationId) },
       organizationId: params.organizationId,
       legalDocumentVersion: { legalDocumentId: params.legalDocumentId },
       NOT: { subjectId: { in: [params.approvalId, ...voided.map((v) => v.id)] } },
@@ -915,6 +1105,7 @@ export async function signedVersionDetail(params: { organizationId: string; docu
     select: { id: true },
   });
   const where: Prisma.LegalAcceptanceWhereInput = {
+    id: { notIn: await voidedRegistrationAcceptanceIds(params.documentId, params.organizationId) },
     organizationId: params.organizationId,
     legalDocumentVersion: { legalDocumentId: params.documentId },
     NOT: { subjectId: { in: voided.map((v) => v.id) } },
@@ -1064,6 +1255,7 @@ export async function legalStatusRows(params: {
               -- ลายมือชื่อของงานที่ยังรอ หรือถูกยกเลิก (มีเวอร์ชันใหม่มาแทนก่อน BDI อนุมัติ) ไม่ใช่เวอร์ชันที่มีผล
               WHERE x.id = la.subject_id AND x.status IN ('PENDING_ORG_APPROVAL', 'PENDING_BDI_APPROVAL', 'CANCELLED')
            )
+           AND NOT ${VOIDED_REGISTRATION_ACCEPTANCE}
          ORDER BY v.version_number DESC
          LIMIT 1
       ) cur ON TRUE
@@ -1146,6 +1338,7 @@ export async function legalHistory(params: {
     organizationId: params.organizationId,
     legalDocumentVersion: { legalDocumentId: params.documentId },
   };
+  const voidedRounds = new Set(await voidedRegistrationAcceptanceIds(params.documentId, params.organizationId));
   const extra = waiting ? 1 : 0;
   const skip = Math.max(0, (params.page - 1) * params.pageSize - extra);
   const take = params.page === 1 ? params.pageSize - extra : params.pageSize;
@@ -1165,7 +1358,11 @@ export async function legalHistory(params: {
       },
     }),
     prisma.legalAcceptance.findFirst({
-      where: { ...where, NOT: { subjectId: { in: await notInForceApprovalIds(params.organizationId, params.documentId) } } },
+      where: {
+        ...where,
+        id: { notIn: [...voidedRounds] },
+        NOT: { subjectId: { in: await notInForceApprovalIds(params.organizationId, params.documentId) } },
+      },
       orderBy: [{ legalDocumentVersion: { versionNumber: "desc" } }, { acceptedAt: "desc" }],
       select: { id: true },
     }),
@@ -1208,7 +1405,7 @@ export async function legalHistory(params: {
       bdiApproverName: signedNameOf(bdiSign?.confirmationPayloadJson),
       status: pendingIds.has(a.subjectId)
         ? "PENDING_BDI_APPROVAL"
-        : cancelledIds.has(a.subjectId)
+        : cancelledIds.has(a.subjectId) || voidedRounds.has(a.id)
           ? "CANCELLED"
           : a.id === newest?.id
             ? "ACTIVE"

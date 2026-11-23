@@ -18,7 +18,20 @@ import { useSession } from "@/components/SessionProvider";
 export function safeNextPath(raw: string | null | undefined): string | null {
   if (!raw || !raw.startsWith("/")) return null;
   if (raw[1] === "/" || raw[1] === "\\") return null;
-  return raw;
+  /**
+   * เบราว์เซอร์ตัด tab และขึ้นบรรทัดใหม่ออกจาก URL ก่อนแปลความ — "/\t/evil.example" จึงกลายเป็น "//evil.example"
+   * ซึ่งผ่านการดูอักขระตัวที่สองข้างบน (bug scan ข้อ 17) ให้เบราว์เซอร์แปลเองแล้วยอมเฉพาะปลายทางที่ยัง origin เดียวกัน
+   * และคืนเฉพาะ path + query + hash ที่แปลแล้ว ไม่ใช่ข้อความดิบ
+   */
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+  try {
+    const base = "https://same-origin.invalid";
+    const url = new URL(raw, base);
+    if (url.origin !== base) return null;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return null;
+  }
 }
 
 /** `/login` ที่จำไว้ว่าผู้ใช้ตั้งใจจะไปหน้าไหน */

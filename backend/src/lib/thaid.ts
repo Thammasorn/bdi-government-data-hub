@@ -217,7 +217,8 @@ async function fetchJwks(force = false): Promise<Jwk[]> {
   if (!force && jwksCache && Date.now() - jwksCache.fetchedAt < JWKS_TTL_MS) {
     return jwksCache.keys;
   }
-  const res = await fetch(`${env.thaid.rootUrl}/jwks/`);
+  // มีเพดานเวลา — เดิมไม่มี ถ้า DOPA รับการเชื่อมต่อแล้วเงียบ callback จะค้างเป็นนาทีทั้งที่ state ถูกใช้ไปแล้ว (bug scan ข้อ 62)
+  const res = await fetch(`${env.thaid.rootUrl}/jwks/`, { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new ThaidError("jwks_unavailable", "ดึงกุญแจสาธารณะของ ThaID ไม่สำเร็จ");
   const body = (await res.json()) as { keys?: Jwk[] };
   jwksCache = { keys: body.keys ?? [], fetchedAt: Date.now() };

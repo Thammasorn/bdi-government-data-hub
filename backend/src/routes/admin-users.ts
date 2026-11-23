@@ -730,9 +730,22 @@ adminUserRouter.patch("/:id", async (req, res) => {
     return;
   }
 
+  /**
+   * `display_name` ต้องตามชื่อเสมอ — การค้นหาผู้ใช้ใน /console อ่านคอลัมน์นี้ และทุกทางที่เขียนชื่อประกอบมันด้วย `fullNameTh()`
+   * ทางนี้เป็นทางเดียวที่ลืม: แก้นามสกุลแล้วค้นด้วยนามสกุลใหม่ไม่เจอ (bug scan ข้อ 61) ผู้เรียกที่ส่ง `displayName` มาเองยังได้ค่านั้น
+   */
+  const nameTouched = ["prefixTh", "firstnameTh", "lastnameTh"].some((k) => k in parsed.data);
+  const derivedName =
+    nameTouched && parsed.data.displayName === undefined
+      ? fullNameTh({
+          prefixTh: parsed.data.prefixTh !== undefined ? parsed.data.prefixTh : account.prefixTh,
+          firstnameTh: parsed.data.firstnameTh !== undefined ? parsed.data.firstnameTh : account.firstnameTh,
+          lastnameTh: parsed.data.lastnameTh !== undefined ? parsed.data.lastnameTh : account.lastnameTh,
+        })
+      : undefined;
   const updated = await prisma.userAccount.update({
     where: { id: account.id },
-    data: { ...parsed.data, updatedBy: adminActorId() },
+    data: { ...parsed.data, ...(derivedName !== undefined ? { displayName: derivedName } : {}), updatedBy: adminActorId() },
     select: accountSelect,
   });
 
@@ -1493,7 +1506,16 @@ async function memberOrganizationIds(db: Db, userAccountId: string): Promise<str
     where: { userAccountId, organizationId: { not: BDI_ORGANIZATION_ID }, ...activeAssignmentWhere() },
     select: { organizationId: true },
   });
-  return [...new Set(rows.map((r) => r.organizationId).filter((id): id is string => Boolean(id)))];
+  /**
+   * รวมหน่วยงานของคำเชิญที่ยังใช้ได้ด้วย — ผู้มีอำนาจฯ ที่ถูกเชิญแต่ยังไม่เปิดใช้งานไม่มี role assignment (ได้ตอนเปิดใช้งาน)
+   * แต่ด่านลงนามของคำขอผูกกับบัญชีเขาแล้ว ยุติบัญชีแบบนั้นโดยดูแค่ role คำขอจะค้างที่ด่านลงนามเหมือนก่อนแก้ข้อ 13
+   * (bug scan ข้อ 46) ต้องอ่านก่อนเพิกถอนคีย์ เหตุผลเดียวกับที่อ่าน role ก่อนถอน
+   */
+  const keys = await db.activationKey.findMany({
+    where: { userAccountId, organizationId: { not: BDI_ORGANIZATION_ID }, status: ActivationKeyStatus.ISSUED },
+    select: { organizationId: true },
+  });
+  return [...new Set([...rows, ...keys].map((r) => r.organizationId).filter((id): id is string => Boolean(id)))];
 }
 
 /**

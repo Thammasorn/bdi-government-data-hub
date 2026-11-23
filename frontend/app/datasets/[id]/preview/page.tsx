@@ -43,6 +43,11 @@ export default function DatasetPreviewPage() {
     api
       .get<{ request: DatasetRequest }>(`/api/dataset-requests/${id}`)
       .then((d) => {
+        // นำส่งได้เฉพาะฉบับร่างและคำขอที่ถูกส่งกลับ — คำขอที่นำส่งไปแล้วเปิดหน้านี้มาก็กดอะไรไม่ได้ (409)
+        if (d.request.status !== "DRAFT" && d.request.status !== "RETURNED") {
+          router.replace(`/datasets/${d.request.id}`);
+          return;
+        }
         // หน่วยงานถูกระงับหรือยุติ — นำส่งไม่ได้ (409) ไปหน้ารายละเอียดที่บอกเหตุผล
         // หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ — บันทึก/นำส่งตอบ 409 อยู่แล้ว ไม่เปิดฟอร์มให้กรอกเสียเปล่า
         if (isLegalLocked(user?.organization)) {

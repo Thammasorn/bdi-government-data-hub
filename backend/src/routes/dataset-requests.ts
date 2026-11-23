@@ -270,7 +270,8 @@ async function prerequisiteError(session: Session): Promise<string | null> {
 
 function mayEdit(session: Session, request: { organizationId: string; createdBy: string }): boolean {
   if (isBdiStaff(session.roles)) return false;
-  return session.organizationId === request.organizationId || request.createdBy === session.sub;
+  // ตัดสินจากหน่วยงานปัจจุบันของผู้ใช้เท่านั้น — เดิมผู้สร้างคำขอแก้และนำส่งได้ตลอดไป แม้ถูกย้ายไปหน่วยงานอื่นแล้ว (bug scan ข้อ 14)
+  return session.organizationId !== null && session.organizationId === request.organizationId;
 }
 
 async function syncStatus(
@@ -1276,6 +1277,11 @@ datasetRequestRouter.post("/:id/generate-form", async (req, res) => {
   }
   if (await refuseIfOrganizationFrozen(res, request.organizationId)) return;
   if (await refuseIfLegalLocked(res, request.organizationId)) return;
+  // สร้าง PDF ได้เฉพาะคำขอที่ยังแก้ได้ — ไฟล์ของคำขอที่นำส่งแล้วคือหลักฐานของสิ่งที่นำส่ง (bug scan ข้อ 25, 45)
+  if (request.status !== RequestStatus.DRAFT && request.status !== RequestStatus.RETURNED) {
+    res.status(409).json({ error: "locked", message: "คำขอนี้นำส่งไปแล้ว สร้างเอกสารใหม่ไม่ได้" });
+    return;
+  }
 
   const shape = toApiShape(request);
   const parsed = parseRequestSnapshot(datasetSubmitSchema, shape);
@@ -2006,7 +2012,12 @@ datasetRequestRouter.post("/:id/review", async (req, res, next) => {
        * ในระบบอ่านจากตาราง notification ตรง ๆ และอีเมลก็เล่าความเห็นรอบนี้จากค่าเดียวกัน
        * ไม่ใช่รอบล่าสุด ณ เวลาที่ worker หยิบไปส่ง
        */
-      await notifyUsers([request.assignedSpecialistById, ...(await bdiOfficerIds())], {
+      /**
+       * ผู้ที่มอบหมายได้รับเฉพาะเมื่อยังเป็นผู้ประสานงานของ BDI อยู่ — `notifyUsers()` เลือกผู้รับจาก id อย่างเดียว
+       * คนที่ถูกระงับ ยุติ หรือย้ายไปบทบาทอื่นแล้วจะได้ข้อความของความเห็นภายในทั้งในกระดิ่งและอีเมล (bug scan ข้อ 57)
+       * `bdiOfficerIds()` มีเขาอยู่แล้วถ้ายังถือบทบาท
+       */
+      await notifyUsers(await bdiOfficerIds(), {
         type: NotificationType.SPECIALIST_COMMENTED,
         title: "ผู้เชี่ยวชาญให้ความเห็นต่อคำขอ",
         message: note,

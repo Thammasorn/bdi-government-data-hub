@@ -80,3 +80,13 @@ export const VERSION_META: Record<LegalVersionStatus, { label: string; className
 
 export const ACTIVE_META = { label: "ใช้งาน", className: "bg-success-bg text-success" };
 export const INACTIVE_META = { label: "ปิดใช้", className: "bg-navy-50 text-ink-muted" };
+
+/** ผลของการเริ่มงานลงนามเอกสารเวอร์ชันใหม่ (`startReacceptance()` ฝั่ง backend) */
+export interface ReacceptanceSummary {
+  organizations: number;
+  skipped?: number;
+  failed?: number;
+  registrationsRefreshed: number;
+  registrationsReopened: number;
+  registrationsFailed?: number;
+}

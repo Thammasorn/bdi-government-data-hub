@@ -58,7 +58,8 @@ const SORT_SQL: Record<string, Prisma.Sql> = {
 export const DEFAULT_ORGANIZATION_SORT = "approved_desc";
 
 export function parseOrganizationSort(value: unknown): string {
-  return typeof value === "string" && value in SORT_SQL ? value : DEFAULT_ORGANIZATION_SORT;
+  // `in` เดินขึ้น prototype — `?sort=constructor` เคยผ่านแล้วได้ function ไปอยู่ใน query (500) จึงถามเฉพาะ key ของตัวเอง
+  return typeof value === "string" && Object.hasOwn(SORT_SQL, value) ? value : DEFAULT_ORGANIZATION_SORT;
 }
 
 export interface OrganizationCountRow extends Record<CountColumn, number> {

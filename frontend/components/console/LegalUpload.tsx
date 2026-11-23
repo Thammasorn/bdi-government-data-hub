@@ -9,7 +9,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
 import { adminErrorView, type AdminErrorView } from "@/lib/admin-errors";
 import { api } from "@/lib/api";
-import type { LegalDocument, LegalScope } from "@/lib/legal-admin";
+import type { LegalDocument, LegalScope, ReacceptanceSummary } from "@/lib/legal-admin";
 
 /**
  * ส่วนที่ "อัปโหลดเอกสาร" ใช้ร่วมกัน — ทั้งการออกเวอร์ชันใหม่และการสร้างเอกสารใหม่ (card "Enhance Legal document management" ข้อ 4–5)
@@ -326,7 +326,7 @@ export function TemplateUploadFields({
 interface VersionResult {
   versionNumber: number;
   displayVersionNumber: string;
-  reacceptance: { organizations: number; registrationsRefreshed: number; registrationsReopened: number } | null;
+  reacceptance: ReacceptanceSummary | null;
   status: "PUBLISHED" | "DRAFT";
   message: string;
   placeholders: string[];
@@ -402,6 +402,12 @@ export function UploadVersionModal({
               {result.reacceptance.registrationsReopened > 0
                 ? ` · คำขอลงทะเบียนที่ต้องอนุมัติใหม่ ${result.reacceptance.registrationsReopened} คำขอ`
                 : ""}
+            </p>
+          ) : null}
+          {result.reacceptance && (result.reacceptance.failed ?? 0) + (result.reacceptance.registrationsFailed ?? 0) > 0 ? (
+            <p className="rounded-lg bg-danger-bg px-3 py-2 text-[14px] text-danger">
+              เริ่มงานลงนามไม่สำเร็จ {(result.reacceptance.failed ?? 0) + (result.reacceptance.registrationsFailed ?? 0)} รายการ —
+              เวอร์ชันนี้เผยแพร่แล้ว กด “ส่งให้หน่วยงานลงนามอีกครั้ง” ที่แถวของเวอร์ชันนี้ในหน้าเอกสาร
             </p>
           ) : null}
           <WarningList warnings={result.warning ? [result.warning] : []} />
