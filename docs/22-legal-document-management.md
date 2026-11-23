@@ -104,3 +104,25 @@ audit: การแก้/ใช้ฉบับร่าง/ลบฉบับ�
 การ์ด **Delete unused legal document** (2026-10-28) เคยเพิ่มปุ่ม **ลบ** เอกสารทั้งฉบับและ `DELETE /api/admin/legal-documents/:code`
 ทั้งสองถูกลบออกพร้อมเปิด/ปิดใช้และเพิ่มเอกสาร (card "[Enhance] Legal Document Management" 2026-11-23) — เอกสาร A0–A4 เป็นชุดคงที่ของระบบ
 `GET /api/admin/legal-documents` ไม่ตอบ `usageCount` `acceptanceCount` `requestFileCount` `isSeeded` ระดับเอกสารแล้ว (มีไว้ให้ปุ่มนี้)
+
+## 7 · เอกสารที่ลงนามแล้วพิมพ์ค่า ณ ตอนลงนาม (`legal.document_snapshot`)
+
+card "[Enhance] Legal Document Management" 2026-11-23 · กรณีทดสอบชุด J ใน `docs/26` · ดีไซน์: ชีต `document_snapshot` ใน
+`assets/db_schema/update_table_schemas_enhance_legal_doc_flow.xlsx`
+
+**กติกา**: เอกสารที่ลงนามแล้วไม่มีข้อมูลสด ยกเว้นบรรทัด "พิมพ์จากระบบโดย … เมื่อ …" (`printedBy` · `printedAt` · `printedDateTime`)
+ชื่อหน่วยงาน ที่อยู่ ผู้มีอำนาจ (คำนำหน้า ชื่อ ตำแหน่ง) วันที่ลงนาม ผู้อนุมัติ BDI — เป็นของ ณ ตอนลงนามทั้งหมด
+
+- **เขียน** ทุกครั้งที่ลงนาม หนึ่งแถวต่อ (ด่านที่ลงนาม, เวอร์ชันเอกสาร) ใน transaction เดียวกับแถวลงนาม:
+  ผู้มีอำนาจของหน่วยงาน = ค่าทั้งฉบับ ณ ตอนนั้น (สิ่งที่เขาเห็นในกล่องลงนาม) · BDI = ค่าที่หน่วยงานลงนามไว้ + ลายมือชื่อ BDI
+  (`snapshotAgreement()` / `snapshotDatasetDocuments()`) — ทั้งคำขอลงทะเบียนหน่วยงาน งานลงนามเวอร์ชันใหม่ และคำขอชุดข้อมูล (A4)
+- **อ่าน** `agreementPdf()` / `datasetPdf()`: แถวล่าสุดของเวอร์ชันนั้นในรอบที่ยังมีผล (`snapshotValuesFor()`) ถ้าไม่มี = ยังไม่มีใครลงนาม → render สด
+  รอบที่ถูกส่งกลับ/รีเซ็ต/ย้อนเพราะเอกสารเปลี่ยนไม่นับ (กติกาเดียวกับ `skippedDocumentCodes()`) · ช่อง `document.version` / `document.effectiveDate` มาจากแถวเวอร์ชันเสมอ
+- **ข้อมูลสดก่อนลงนาม** ของงานลงนามเวอร์ชันใหม่มาจาก `currentAgreementRequest()`: ข้อมูลหน่วยงานจากแถว organization ปัจจุบัน
+  และผู้มีอำนาจจากบัญชีของคนที่ลงนาม (ตัวอย่างในกล่อง: ผู้มีอำนาจที่ยังใช้งานอยู่) — ไม่ใช่ข้อมูลตอนลงทะเบียนอีกแล้ว
+- **เบี่ยงจากดีไซน์**: ดีไซน์เก็บครั้งเดียวตอน BDI อนุมัติ (`approved_review_task_id`) — ที่นี่เก็บทุกด่านที่ลงนาม (`review_task_id`) เพื่อให้ BDI อนุมัติ
+  สิ่งที่หน่วยงานลงนาม แม้ข้อมูลเปลี่ยนระหว่างรอ · `snapshot_data` เป็นค่าตามชื่อตัวแปรแบบแบน ไม่ใช่ JSON ซ้อน
+- **ลบ**: `review_task` → `document_snapshot` เป็น Restrict — `seed:demo` และการลบคำขอชุดข้อมูลของแอดมินลบแถวนี้ก่อน `review_task`
+- **ข้อมูลเก่า**: `npm run backfill:signed-document-values` (ดูอย่างเดียว) / `-- --write` เก็บค่าให้การลงนามที่ยังไม่มี ด้วยข้อมูล ณ ตอนที่รัน
+  (= สิ่งที่เอกสารแสดงอยู่แล้ว เนื้อหาจึงไม่เปลี่ยน) · production ใช้ `backfill:signed-document-values:prod` · seed ทั้งสองตัวเรียกให้เองตอนจบ
+- **ขึ้นระบบไซต์อื่น**: ขั้นตอนทีละข้อ (สำรอง · migration · backfill · ตรวจ · ย้อน) อยู่ที่ `docs/27-document-snapshot-migration.md`

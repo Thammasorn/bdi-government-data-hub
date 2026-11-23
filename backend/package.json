@@ -24,6 +24,8 @@
     "backfill:display-name:prod": "node dist/scripts/backfill-display-name.js",
     "backfill:document-snapshots": "tsx src/scripts/backfill-document-snapshots.ts",
     "backfill:document-snapshots:prod": "node dist/scripts/backfill-document-snapshots.js",
+    "backfill:signed-document-values": "tsx src/scripts/backfill-signed-document-values.ts",
+    "backfill:signed-document-values:prod": "node dist/scripts/backfill-signed-document-values.js",
     "worker:delivery": "tsx src/workers/delivery.ts",
     "worker:delivery:prod": "node dist/workers/delivery.js"
   },

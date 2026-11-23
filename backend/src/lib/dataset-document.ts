@@ -12,13 +12,16 @@ import {
   AttachmentOwnerType,
   AttachmentType,
   ConfirmationType,
+  ReviewTaskType,
   SubjectType,
   type Prisma,
   type PrismaClient,
 } from "@prisma/client";
 
 import { publicAttachment, storeAttachment } from "./attachment.js";
-import { DocumentRenderError, renderTemplateToPdf } from "./document-render.js";
+import { DocumentRenderError, renderTemplateToPdf, type TemplateValues } from "./document-render.js";
+import { saveSnapshots, snapshotOf, snapshotValuesFor } from "./document-snapshot.js";
+import { bdiSignatureValues, documentValues, printValues } from "./legal-values.js";
 import { datasetDocumentValues, type DatasetDocumentInput } from "./dataset-values.js";
 import {
   LEGAL_SCOPES,
@@ -118,11 +121,69 @@ export interface DatasetDocumentVersion {
   effectiveAt: Date | null;
 }
 
+/** ค่าของทุกช่องในเอกสาร ณ ตอนนี้ (ยกเว้นบรรทัดพิมพ์และช่องของเวอร์ชัน) — ใช้ตอนยังไม่มีใครลงนาม และตอนเก็บค่าตอนลงนาม */
+async function liveValues(db: Db, request: DatasetDocumentRequest): Promise<TemplateValues> {
+  const signatures = await signaturesOf(db, request.id);
+  return snapshotOf(
+    datasetDocumentValues({
+      ...request,
+      approverSignedName: signatures.approver.name,
+      approverSignedAt: signatures.approver.at,
+      bdiSignedName: signatures.bdi.name,
+      bdiSignedFirstName: signatures.bdi.firstName,
+      bdiSignedLastName: signatures.bdi.lastName,
+      bdiSignedAt: signatures.bdi.at,
+      printedByName: null,
+      printedAt: new Date(),
+      documentVersionNumber: null,
+      documentEffectiveAt: null,
+    }),
+  );
+}
+
+/**
+ * เก็บค่าของเอกสารที่เพิ่งลงนาม (`legal.document_snapshot`) — คู่แฝดของ `snapshotAgreement()` เรียกใน transaction เดียวกับแถวลงนาม
+ * ผู้มีอำนาจของหน่วยงาน: ค่าทั้งฉบับ ณ ตอนนี้ · BDI: ค่าที่หน่วยงานลงนามไว้ + ลายมือชื่อ BDI
+ */
+export async function snapshotDatasetDocuments(
+  db: Db,
+  params: { request: DatasetDocumentRequest; reviewTaskId: string; versionIds: string[]; actorId: string },
+): Promise<void> {
+  const subject = { subjectType: SUBJECT, subjectId: params.request.id };
+  const task = await db.reviewTask.findUniqueOrThrow({ where: { id: params.reviewTaskId }, select: { taskType: true } });
+  let live: TemplateValues | undefined;
+  await saveSnapshots(db, {
+    subject,
+    reviewTaskId: params.reviewTaskId,
+    versionIds: params.versionIds,
+    actorId: params.actorId,
+    valuesFor: async (versionId) => {
+      if (task.taskType === ReviewTaskType.BDI_FINAL_APPROVAL) {
+        const signed = await snapshotValuesFor(db, subject, versionId);
+        if (signed) {
+          const bdi = (await signaturesOf(db, params.request.id)).bdi;
+          return {
+            ...signed,
+            ...bdiSignatureValues({
+              bdiSignedName: bdi.name,
+              bdiSignedFirstName: bdi.firstName,
+              bdiSignedLastName: bdi.lastName,
+              bdiSignedAt: bdi.at,
+            }),
+          };
+        }
+      }
+      return (live ??= await liveValues(db, params.request));
+    },
+  });
+}
+
 /**
  * เติมข้อมูลของคำขอลงในเอกสารแล้วคืนเป็น PDF — **ไม่เก็บเป็นไฟล์ของคำขอ**
  *
  * คู่แฝดของ `agreementPdf()` ในเส้นทางลงทะเบียนหน่วยงาน แยกออกมาด้วยเหตุผลเดียวกัน:
  * ตอนเปิดอ่านต้องได้ PDF ที่ประทับชื่อคนที่กำลังเปิด ไม่ใช่ไฟล์ที่เก็บไว้เป็นหลักฐาน
+ * เวอร์ชันที่ลงนามแล้วพิมพ์จากค่าที่เก็บไว้ตอนลงนาม (`legal.document_snapshot`) — สดแค่บรรทัดพิมพ์และช่องของเวอร์ชัน
  */
 export async function datasetPdf(
   db: Db,
@@ -135,22 +196,17 @@ export async function datasetPdf(
   },
 ): Promise<Buffer> {
   const docx = await templateDocx(db, params.document.versionId);
-  const signatures = await signaturesOf(db, params.request.id);
-
-  const values = datasetDocumentValues({
-    ...params.request,
-    approverSignedName: signatures.approver.name,
-    approverSignedAt: signatures.approver.at,
-    bdiSignedName: signatures.bdi.name,
-    bdiSignedFirstName: signatures.bdi.firstName,
-    bdiSignedLastName: signatures.bdi.lastName,
-    bdiSignedAt: signatures.bdi.at,
-    printedByName: params.printedByName,
-    printedAt: params.printedAt ?? new Date(),
-    documentVersionNumber: params.document.displayVersionNumber,
-    documentEffectiveAt: params.document.effectiveAt,
-  });
-
+  const base =
+    (await snapshotValuesFor(db, { subjectType: SUBJECT, subjectId: params.request.id }, params.document.versionId)) ??
+    (await liveValues(db, params.request));
+  const values: TemplateValues = {
+    ...base,
+    ...documentValues({
+      documentVersionNumber: params.document.displayVersionNumber,
+      documentEffectiveAt: params.document.effectiveAt,
+    }),
+    ...printValues({ printedByName: params.printedByName, printedAt: params.printedAt ?? new Date() }),
+  };
   return renderTemplateToPdf(docx, values, `${params.document.code}.docx`);
 }
 

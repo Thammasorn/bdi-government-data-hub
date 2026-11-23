@@ -46,6 +46,7 @@ import {
 import { LEGAL_SCOPES, SUBJECT_OF_SCOPE, pinSubmittedRequest } from "../lib/legal.js";
 import { nextDatasetCode } from "../lib/request-number.js";
 import { fullNameTh } from "../lib/person-name.js";
+import { backfillSignedDocumentValues } from "../lib/signed-document-backfill.js";
 import { ensureContainer } from "../storage.js";
 
 const prisma = new PrismaClient();
@@ -219,6 +220,7 @@ async function main() {
   await prisma.organizationLegalApproval.deleteMany();
   await prisma.requestDocumentSnapshot.deleteMany();
   await prisma.legalAcceptance.deleteMany();
+  await prisma.documentSnapshot.deleteMany();
   await prisma.signatureConfirmation.deleteMany();
   await prisma.reviewTask.deleteMany();
   await prisma.datasetMetadata.deleteMany();
@@ -1014,6 +1016,9 @@ async function main() {
     signatures: await prisma.signatureConfirmation.count(),
     integrations: await prisma.integrationOperation.count(),
   };
+
+  // seed เขียนแถวลงนามเองโดยไม่ผ่านด่าน — เก็บค่าของเอกสาร (legal.document_snapshot) ให้เหมือนการลงนามจริง
+  await backfillSignedDocumentValues(true, () => undefined);
 
   console.log("\nเสร็จแล้ว —", JSON.stringify(counts));
   console.log(`รหัสผ่านของทุกบัญชี: ${PASSWORD}`);

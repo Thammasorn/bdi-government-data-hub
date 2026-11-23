@@ -1237,6 +1237,16 @@ adminRegistrationRouter.delete("/datasets/:id", async (req, res) => {
       },
     });
 
+    // 2b — document_snapshot: FK → review_task แบบ Restrict — ค่าของเอกสารที่ลงนามแล้วของคำขอนี้
+    await tx.documentSnapshot.deleteMany({
+      where: {
+        OR: [
+          { subjectType: DATASET_SUBJECT, subjectId: request.id },
+          ...(taskIds.length > 0 ? [{ reviewTaskId: { in: taskIds } }] : []),
+        ],
+      },
+    });
+
     // 3 — review_task: ไม่มี FK จากคำขอมาถึงมัน (polymorphic) จึงไม่มีอะไรตามไปลบให้
     const reviewTasks = await tx.reviewTask.deleteMany({
       where: { subjectType: DATASET_SUBJECT, subjectId: request.id },
