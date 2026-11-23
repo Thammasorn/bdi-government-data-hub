@@ -22,19 +22,42 @@ const rowSelect = {
 } as const;
 type Row = Prisma.SignatureConfirmationGetPayload<{ select: typeof rowSelect }>;
 
-/** เวอร์ชันที่ลงนามในด่านนั้น — payload ก่อน → legal_acceptance ของด่าน → ของการลงนามฝั่งหน่วยงานล่าสุด (ฝั่ง BDI) → ชุดที่คำขอนำส่งรอบล่าสุด */
+/** เวอร์ชันที่ยังมีอยู่ในฐานข้อมูล (คงลำดับเดิม) */
+async function existing(ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const found = new Set((await prisma.legalDocumentVersion.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((v) => v.id));
+  return [...new Set(ids)].filter((id) => found.has(id));
+}
+
+/**
+ * เวอร์ชันที่ลงนามในด่านนั้น — ลองทีละแหล่ง เอาแหล่งแรกที่ชี้เวอร์ชันที่**ยังมีอยู่**:
+ * payload → legal_acceptance ของด่าน → ของการลงนามฝั่งหน่วยงานล่าสุด (ฝั่ง BDI) → ชุดที่คำขอนำส่งรอบล่าสุด
+ *
+ * ต้องกรองเวอร์ชันที่ไม่มีแล้ว: production ล้างเวอร์ชันเก่าไปสองรอบก่อนเปิดใช้ (2026-09-10, 2026-09-20 — ดู CLAUDE.md
+ * "Production carries exactly one version per document") ย้าย legal_acceptance ไปชี้เวอร์ชันที่เหลือ แต่ไม่ได้แก้
+ * `documentVersionIds` ใน payload ของการลงนาม — payload ของการลงนามช่วงนั้นจึงชี้เวอร์ชันที่ถูกลบไปแล้ว
+ */
 async function versionIdsOf(row: Row): Promise<string[]> {
   const fromPayload = (row.confirmationPayloadJson as { documentVersionIds?: unknown } | null)?.documentVersionIds;
-  if (Array.isArray(fromPayload) && fromPayload.length > 0) return fromPayload.filter((v): v is string => typeof v === "string");
-  const accepted = await prisma.legalAcceptance.findMany({ where: { reviewTaskId: row.reviewTaskId }, select: { legalDocumentVersionId: true } });
-  if (accepted.length > 0) return accepted.map((a) => a.legalDocumentVersionId);
+  const payloadIds = await existing(Array.isArray(fromPayload) ? fromPayload.filter((v): v is string => typeof v === "string") : []);
+  if (payloadIds.length > 0) return payloadIds;
+
+  const accepted = await existing(
+    (await prisma.legalAcceptance.findMany({ where: { reviewTaskId: row.reviewTaskId }, select: { legalDocumentVersionId: true } })).map(
+      (a) => a.legalDocumentVersionId,
+    ),
+  );
+  if (accepted.length > 0) return accepted;
+
   const org = await prisma.legalAcceptance.findMany({
     where: { subjectType: row.subjectType, subjectId: row.subjectId },
     orderBy: { acceptedAt: "desc" },
     select: { legalDocumentVersionId: true, reviewTaskId: true },
   });
   const latestTask = org[0]?.reviewTaskId;
-  if (latestTask) return org.filter((a) => a.reviewTaskId === latestTask).map((a) => a.legalDocumentVersionId);
+  const fromOrg = await existing(org.filter((a) => a.reviewTaskId === latestTask).map((a) => a.legalDocumentVersionId));
+  if (fromOrg.length > 0) return fromOrg;
+
   // ไม่มีหลักฐานรายฉบับเลย (แถวที่ seed เขียนเอง) — ใช้ชุดเอกสารที่คำขอนำส่งรอบล่าสุด
   const pinned = await prisma.requestDocumentSnapshot.findMany({
     where: { subjectType: row.subjectType, subjectId: row.subjectId },
@@ -42,7 +65,7 @@ async function versionIdsOf(row: Row): Promise<string[]> {
     select: { submissionNo: true, legalDocumentVersionId: true },
   });
   const latestSubmission = pinned[0]?.submissionNo;
-  return pinned.filter((p) => p.submissionNo === latestSubmission).map((p) => p.legalDocumentVersionId);
+  return existing(pinned.filter((p) => p.submissionNo === latestSubmission).map((p) => p.legalDocumentVersionId));
 }
 
 export async function backfillSignedDocumentValues(write: boolean, log: (line: string) => void = console.log) {
