@@ -22,6 +22,14 @@ export function classifyDeliveryError(err: unknown): { code: DeliveryErrorCode; 
   if (code === "EAUTH" || (typeof responseCode === "number" && SMTP_AUTH_CODES.has(responseCode))) {
     return { code: "SMTP_AUTH", permanent: false };
   }
+  /**
+   * 5xx ที่มีรหัสขยาย 5.7.x ("ไม่ได้รับอนุญาตให้ส่ง") เป็นปัญหาของบัญชีที่ใช้ส่งหรือนโยบายของเซิร์ฟเวอร์เรา ไม่ใช่ของผู้รับ —
+   * ลองใหม่ได้ ไม่ทิ้งทันทีพร้อมข้อความว่า "ไม่มีกล่องจดหมายนี้" (bug scan ข้อ 63)
+   */
+  const response = String((err as { response?: unknown } | null)?.response ?? "");
+  if (typeof responseCode === "number" && responseCode >= 500 && responseCode < 600 && /\b5\.7\.\d+\b/.test(response)) {
+    return { code: "SEND_FAILED", permanent: false };
+  }
   if (typeof responseCode === "number" && responseCode >= 500 && responseCode < 600 && (command === "RCPT TO" || command === "DATA")) {
     return { code: "SMTP_REJECTED", permanent: true };
   }

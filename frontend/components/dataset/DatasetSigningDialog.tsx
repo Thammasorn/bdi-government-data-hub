@@ -49,6 +49,7 @@ export function DatasetSigningDialog({
   onSigned,
   onStale,
   requestId,
+  stateVersion,
   documents,
   title,
   action,
@@ -60,6 +61,8 @@ export function DatasetSigningDialog({
   onSigned: () => void;
   onStale: (message: string) => void;
   requestId: string;
+  /** `stateVersion` ของคำขอที่หน้านี้โหลดมา — ส่งไปกับคำสั่ง ให้ server ปฏิเสธถ้าคำขอเปลี่ยนไปแล้วหลังจากที่เปิดหน้า */
+  stateVersion?: string;
   documents: LegalDocument[];
   title: string;
   /** ค่าที่ backend รับ — ด่านผู้อนุมัติใช้ approve เหมือนกันทั้งสองฝ่าย */
@@ -95,6 +98,7 @@ export function DatasetSigningDialog({
     try {
       await api.post(`/api/dataset-requests/${requestId}/review`, {
         action,
+        stateVersion,
         signature: {
           acknowledgements: documents.map((d) => ({
             versionId: d.versionId,

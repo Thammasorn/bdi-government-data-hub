@@ -61,6 +61,9 @@ export class ApiError extends Error {
 /** ยิงเมื่อ API ตอบว่าสถานะของหน่วยงานเปลี่ยนไปจากที่หน้าจอรู้ — `SessionProvider` ฟังแล้วโหลด `/api/auth/me` ใหม่ */
 export const SESSION_STALE_EVENT = "bdi:session-stale";
 
+/** ยิงเมื่อคำขอที่ต้องล็อกอินได้ 401 ทั้งที่หน้านี้ยังถือตัวตนอยู่ */
+export const SESSION_EXPIRED_EVENT = "bdi:session-expired";
+
 export interface CallOptions {
   background?: boolean;
 }
@@ -97,6 +100,14 @@ async function request<T>(path: string, init: RequestInit = {}, options: CallOpt
     // ไม่ถึง (backend ล่มอยู่) เก็บไว้ส่งหลังคำขอถัดไปที่สำเร็จ ให้รหัสใน toast ค้นเจอได้ (lib/report-error.ts)
     if (res.status === 502 && error.code === "backend_unreachable") {
       queueProxyFailure(error.reference, { background: options.background === true });
+    }
+    /**
+     * session หมดอายุหรือถูกเพิกถอนระหว่างใช้งาน — บอก SessionProvider ให้แสดงกล่อง "session สิ้นสุด" (bug scan ข้อ 35)
+     * เดิมหน้ารายละเอียดกลืน 401 โดยเข้าใจว่ากำลังจะถูกพาไป /login แต่ไม่มีอะไรล้างตัวตนในหน้า วงหมุนจึงค้างตลอดไป
+     * ไม่นับ `/api/auth/*`: 401 ของขั้นเข้าสู่ระบบคือรหัสผ่านผิด ไม่ใช่ session หมดอายุ
+     */
+    if (res.status === 401 && !path.startsWith("/api/auth/") && typeof window !== "undefined") {
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
     }
     // สถานะของหน่วยงานที่หน้าจอถืออยู่ (จาก /api/auth/me) เก่ากว่าของ server — บอก SessionProvider ให้อ่านใหม่
     // ไม่งั้นปุ่มและป้ายล็อกค้างตามค่าที่โหลดไว้ตอนเปิดแท็บ จนกว่าจะกด F5 (bug scan ข้อ 43)

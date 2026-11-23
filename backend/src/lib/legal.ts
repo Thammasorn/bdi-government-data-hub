@@ -463,6 +463,23 @@ export async function documentsForRequest(
  * ใช้ร่วมกันสองที่: ชุดเอกสารที่ถูกข้าม (`skippedDocumentCodes()`) และชื่อ-วันที่ลงนามที่พิมพ์ลงเอกสาร
  * (`signaturesOf()` ของทั้งสองเส้นทาง) เหตุผลของกฎอยู่ในคอมเมนต์ของ `skippedDocumentCodes()`
  */
+/**
+ * เวอร์ชันนี้เป็นของคำขอนี้ไหม — อยู่ในชุดเอกสารของการนำส่งครั้งใดครั้งหนึ่ง หรือในชุดที่คำขอเห็นอยู่ตอนนี้ (ฉบับร่างยังไม่มีชุดของตัวเอง)
+ *
+ * ทางดาวน์โหลดไฟล์ของคำขอเคยส่ง PDF ของ version id ใดก็ได้ที่ใส่มาใน URL รวมฉบับร่างที่ยังไม่เผยแพร่ (bug scan ข้อ 25, 58)
+ */
+export async function versionBelongsToRequest(
+  db: Db,
+  scope: LegalScope,
+  subject: DocumentSubject,
+  versionId: string,
+): Promise<boolean> {
+  const pinned = await db.requestDocumentSnapshot.count({ where: { ...subject, legalDocumentVersionId: versionId } });
+  if (pinned > 0) return true;
+  const current = await requestDocuments(db, scope, subject);
+  return [...current.documents, ...current.notApplicable].some((d) => d.versionId === versionId);
+}
+
 export async function lastVoidSequence(db: Db, subject: DocumentSubject): Promise<number | null> {
   const lastVoid = await db.reviewTask.findFirst({
     where: {

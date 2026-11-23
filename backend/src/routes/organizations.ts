@@ -100,7 +100,7 @@ import {
 } from "../lib/organization-agreement.js";
 import { DocumentRenderError } from "../lib/document-render.js";
 import { captureError } from "../lib/error-capture.js";
-import { LEGAL_SCOPES, documentsAwaitingRender, pinRequestDocuments, requestDocuments } from "../lib/legal.js";
+import { versionBelongsToRequest, LEGAL_SCOPES, documentsAwaitingRender, pinRequestDocuments, requestDocuments } from "../lib/legal.js";
 import { catchUpReacceptance, REGISTRATION_REOPEN_REASON } from "../lib/legal-reacceptance.js";
 import {
   FROZEN_ORGANIZATION_STATUSES,
@@ -149,6 +149,9 @@ import {
   nodeWhere,
 } from "../lib/queue.js";
 import {
+  requestStateVersion,
+  assertRequestEditable,
+  lockRequestRow,
   mayCloseTask,
   ACTIVE_STATUSES,
   WorkflowError,
@@ -1464,6 +1467,7 @@ organizationRouter.patch("/:id", async (req, res) => {
       : null;
 
   const updated = await prisma.$transaction(async (tx) => {
+    await assertRequestEditable(tx, SUBJECT, request.id);
     const next = await tx.organizationRegistrationRequest.update({
       where: { id: request.id },
       data: { ...snapshot, updatedBy: session.sub },
@@ -2113,6 +2117,11 @@ organizationRouter.get("/:id/legal-documents/:versionId/file", async (req, res) 
     return;
   }
 
+  if (!(await versionBelongsToRequest(prisma, LEGAL_SCOPES.ORGANIZATION_REGISTRATION, { subjectType: SUBJECT, subjectId: request.id }, versionId))) {
+    res.status(404).json({ error: "not_found", message: "เอกสารเวอร์ชันนี้ไม่ได้อยู่ในชุดเอกสารของคำขอ" });
+    return;
+  }
+
   // ฉบับที่ render ให้คำขอนี้มาก่อนไฟล์กลางเสมอ
   let file = await activeRenderedDocument(
     prisma,
@@ -2323,6 +2332,7 @@ organizationRouter.post("/:id/submit", async (req, res) => {
   }
 
   const updated = await prisma.$transaction(async (tx) => {
+    await assertRequestEditable(tx, SUBJECT, request.id);
     // หน่วยงานถูกระงับระหว่างที่ผู้ใช้กดนำส่ง — 409 จากตัวจัดการท้าย index.ts
     await assertOrganizationOperable(tx, request.organizationId);
     await tx.organizationRegistrationRequest.update({
@@ -2475,6 +2485,33 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
       res
         .status(409)
         .json({ error: "invalid_state", message: "สถานะปัจจุบันไม่รองรับการดำเนินการนี้" });
+      return;
+    }
+
+    /**
+     * หน้าที่ผู้กดเปิดไว้ต้องเป็นสถานะปัจจุบันของคำขอ (bug scan ข้อ 9)
+     *
+     * คำสั่งนี้มีแค่ action กับหมายเหตุ ไม่ได้บอกว่ากดจากรอบไหน — ผู้ตรวจที่เปิดหน้าค้างไว้ตั้งแต่ก่อนคำขอถูกส่งกลับและนำส่งใหม่
+     * จึงอนุมัติเนื้อหาที่ตัวเองไม่เคยเห็นได้ หน้าจอส่ง `stateVersion` ที่โหลดมา ถ้าไม่ตรงกับของตอนนี้ให้โหลดใหม่ก่อน
+     * (สคริปต์ที่ไม่ส่งค่านี้ทำงานตามเดิม)
+     */
+    const seenVersion = typeof req.body?.stateVersion === "string" ? req.body.stateVersion : null;
+    if (seenVersion && seenVersion !== (await requestStateVersion(prisma, SUBJECT, request))) {
+      res.status(409).json({
+        error: "task_closed",
+        message: "คำขอนี้มีการเปลี่ยนแปลงหลังจากที่คุณเปิดหน้านี้ กรุณาตรวจสอบข้อมูลล่าสุดอีกครั้งก่อนดำเนินการ",
+      });
+      return;
+    }
+    /**
+     * "ไม่อนุมัติ" เป็นของด่านอนุมัติขั้นสุดท้ายของ BDI เท่านั้น — หน้าจอไม่เคยมีปุ่มนี้ให้ผู้ประสานงานของ BDI หรือผู้มีอำนาจของหน่วยงาน
+     * แต่ API รับ action นี้ที่ทุกด่าน ผู้มีอำนาจของหน่วยงานจึงปิดคำขอของหน่วยงานตัวเองแบบถาวรได้ด้วยการเรียกตรง (bug scan ข้อ 26)
+     */
+    if (action === "reject" && task.taskType !== ReviewTaskType.BDI_FINAL_APPROVAL) {
+      res.status(403).json({
+        error: "forbidden",
+        message: "ขั้นตอนนี้ไม่อนุมัติคำขอไม่ได้ ใช้ “ส่งกลับแก้ไข” แทน",
+      });
       return;
     }
 
@@ -2649,6 +2686,7 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
     let activatedMaster: Partial<RequestRow["organization"]> | null = null;
 
     const outcome = await prisma.$transaction(async (tx) => {
+      await lockRequestRow(tx, SUBJECT, request.id);
       // FOR SHARE — การระงับที่เข้ามาระหว่างนี้ต้องรอ transaction นี้ commit ก่อน
       await assertOrganizationOperable(tx, request.organizationId);
       /**
@@ -2659,7 +2697,6 @@ organizationRouter.post("/:id/review", async (req, res, next) => {
        * ล็อกแถวคำขอ (คู่กับ `applyToOpenRegistrations()` ที่ล็อกแถวเดียวกัน) แล้วอ่านชุดเอกสารซ้ำ
        */
       if (checkedVersionIds) {
-        await tx.$queryRaw`SELECT id FROM organization.organization_registration_request WHERE id = ${request.id}::uuid FOR UPDATE`;
         const current = await requestDocuments(tx, LEGAL_SCOPES.ORGANIZATION_REGISTRATION, {
           subjectType: SUBJECT,
           subjectId: request.id,

@@ -220,14 +220,17 @@ export const REVIEW_RESULT_LABELS: Record<ReviewResult, string> = {
  * ระหว่างที่คำขอยังเดินอยู่ ด่านบอกความหมายได้มากกว่าสถานะ (SUBMITTED เฉย ๆ
  * ไม่บอกว่ารอใคร) จบแล้วค่อยกลับไปใช้สถานะ
  */
+const UNKNOWN_META = (raw: string) => ({ label: raw, className: "bg-slate-100 text-slate-700" });
+
 export function stageMeta(
   status: RequestStatus,
   currentTaskType?: ReviewTaskType | null,
 ): { label: string; className: string } {
   if (currentTaskType && (status === "SUBMITTED" || status === "UNDER_REVIEW")) {
-    return TASK_TYPE_META[currentTaskType];
+    // ค่าที่หน้านี้ยังไม่รู้จัก (backend รุ่นใหม่กว่า bundle ที่เปิดค้างไว้) ต้องไม่ทำให้ทั้งหน้าพัง — แสดงค่าดิบแทน
+    return TASK_TYPE_META[currentTaskType] ?? UNKNOWN_META(currentTaskType);
   }
-  return REQUEST_STATUS_META[status];
+  return REQUEST_STATUS_META[status] ?? UNKNOWN_META(status);
 }
 
 /**

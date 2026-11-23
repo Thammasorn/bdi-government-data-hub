@@ -97,10 +97,16 @@ const ACTIVATION_FAILURE_MESSAGES: Record<string, string> = {
 /**
  * `LOGIN_OTP_ISSUED` เขียนหลังบันทึกรหัสและก่อนเข้าคิวอีเมล — อีเมลส่งโดย delivery-worker (คืน id ของแถว outbox ให้หน้าจอติดตาม)
  */
+/** ช่วงที่รหัสค้างยังนับว่าเป็นของการเข้าสู่ระบบครั้งเดียวกัน และจำนวนครั้งที่ขอรหัสใหม่ได้ในช่วงนั้น */
+const OTP_RESEND_WINDOW_MS = 30 * 60_000;
+const OTP_MAX_RESENDS = 5;
+
 async function issueOtp(
   email: string,
   purpose: OtpPurpose,
   audit: { userAccountId: string | null; resend: boolean },
+  /** จำนวนครั้งที่เดาผิดไปแล้วกับรหัสใบก่อน — รหัสที่ขอใหม่รับช่วงต่อ ไม่ได้เริ่มนับศูนย์ */
+  carriedAttempts = 0,
 ) {
   const code = generateOtp();
   // ยกเลิกรหัสเก่าที่ยังไม่ถูกใช้ ป้องกันมีรหัสใช้ได้หลายตัวพร้อมกัน
@@ -113,6 +119,7 @@ async function issueOtp(
       email,
       codeHash: await bcrypt.hash(code, 8),
       purpose,
+      attempts: carriedAttempts,
       expiresAt: new Date(Date.now() + env.auth.otpTtlSeconds * 1000),
     },
   });
@@ -1286,6 +1293,30 @@ authRouter.post("/login/resend-otp", async (req, res) => {
     res.status(409).json({ error: "no_pending", message: "กรุณาเข้าสู่ระบบด้วยรหัสผ่านอีกครั้ง" });
     return;
   }
+  /**
+   * ขอรหัสใหม่ได้เฉพาะในช่วงของการเข้าสู่ระบบครั้งนั้น และจำนวนจำกัด (bug scan ข้อ 3)
+   *
+   * เดิมทางนี้ต้องการแค่อีเมลที่มีรหัสค้างอยู่ ไม่ดูอายุ ไม่จำกัดจำนวนครั้ง และรหัสใหม่ได้โควตาเดาใหม่ห้าครั้ง —
+   * ใครรู้อีเมลก็ขอรหัสใหม่และเดาได้ไม่มีที่สิ้นสุด โดยไม่ต้องผ่านขั้นรหัสผ่านอีกเลย ตอนนี้:
+   *   - รหัสค้างที่เก่ากว่า `OTP_RESEND_WINDOW_MS` ไม่นับ ต้องผ่านขั้นรหัสผ่านใหม่
+   *   - ขอใหม่ได้ไม่เกิน `OTP_MAX_RESENDS` ครั้งในช่วงนั้น
+   *   - จำนวนครั้งที่เดาผิดตามไปกับรหัสใหม่ (`carriedAttempts`) การเข้าสู่ระบบหนึ่งครั้งจึงเดาได้รวมไม่เกินเพดานเดิม
+   */
+  const windowStart = new Date(Date.now() - OTP_RESEND_WINDOW_MS);
+  if (pending.createdAt < windowStart) {
+    res.status(409).json({ error: "no_pending", message: "กรุณาเข้าสู่ระบบด้วยรหัสผ่านอีกครั้ง" });
+    return;
+  }
+  const issuedRecently = await prisma.otpCode.count({
+    where: { email: parsed.data.email, purpose: OtpPurpose.LOGIN, createdAt: { gte: windowStart } },
+  });
+  if (issuedRecently > OTP_MAX_RESENDS) {
+    res.status(429).json({
+      error: "otp_resend_limit",
+      message: "ขอรหัสใหม่ครบจำนวนครั้งที่กำหนดแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านอีกครั้งในภายหลัง",
+    });
+    return;
+  }
   // รหัสค้างอยู่ = ขั้นรหัสผ่านผ่านมาแล้ว บัญชีจึงมีอยู่จริง — อ่านมาเพื่อเป็น subject ของ audit
   // อย่างเดียว อ่านไม่ได้ก็ส่งรหัสใหม่ตามปกติ แถวแค่ไม่มี subject
   const account = await prisma.userAccount
@@ -1294,7 +1325,7 @@ authRouter.post("/login/resend-otp", async (req, res) => {
   const otpDeliveryId = await issueOtp(parsed.data.email, OtpPurpose.LOGIN, {
     userAccountId: account?.id ?? null,
     resend: true,
-  });
+  }, pending.attempts);
   res.status(202).json({ ok: true, otpDeliveryId });
 });
 
