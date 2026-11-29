@@ -65,6 +65,7 @@ export function SigningDialog({
   documents,
   perDocument,
   signLabel,
+  acknowledgeLabel = "เห็นชอบ",
   submit,
 }: {
   open: boolean;
@@ -78,6 +79,12 @@ export function SigningDialog({
   documents: LegalDocument[];
   perDocument: boolean;
   signLabel: string;
+  /**
+   * คำบนปุ่มรายฉบับ และในประโยคที่อ้างถึงปุ่มนั้น — ค่าเริ่มต้น "เห็นชอบ" คือตอนลงทะเบียน
+   * การลงนามเอกสารเวอร์ชันใหม่ส่ง "รับทราบ" (feedback_261126_08): หน่วยงานเคยเห็นชอบเอกสารฉบับนี้ไปแล้ว
+   * รอบนี้คือการรับทราบฉบับที่ปรับปรุง ส่วนที่เก็บเป็นหลักฐาน (ATTESTATION_TEXT, CONFIRMATION_TEXT) ไม่เปลี่ยน
+   */
+  acknowledgeLabel?: string;
   /**
    * ส่งลายมือชื่อไปที่อื่นแทนด่านของคำขอลงทะเบียน — การลงนามเอกสารกฎหมายเวอร์ชันใหม่ใช้กล่องเดียวกันนี้
    * (หน้า /legal-documents/approvals/:id) เพื่อให้ขั้นตอนอ่าน ติ๊ก เห็นชอบ และข้อความยืนยันเป็นชุดเดียวกับตอนลงทะเบียน
@@ -160,7 +167,7 @@ export function SigningDialog({
         onClose={close}
         size="lg"
         title={documentLabel(current)}
-        description={`เอกสารฉบับที่ ${acknowledged + 1} จาก ${documents.length} — โปรดอ่านให้ครบก่อนกดเห็นชอบ`}
+        description={`เอกสารฉบับที่ ${acknowledged + 1} จาก ${documents.length} — โปรดอ่านให้ครบก่อนกด${acknowledgeLabel}`}
       >
         {/* คำเตือนของเอกสารฉบับนี้ — อยู่ใต้บรรทัด "เอกสารฉบับที่ n จาก m" ตามที่ขอไว้
             **ที่เดียวในระบบที่คำเตือนขึ้น** เพราะที่นี่ที่เดียวที่มีปุ่ม "ไม่เกี่ยวข้อง" ให้กด
@@ -235,7 +242,7 @@ export function SigningDialog({
                 setAcknowledged(acknowledged + 1);
               }}
             >
-              เห็นชอบ
+              {acknowledgeLabel}
             </Button>
           </div>
         </div>
@@ -297,7 +304,7 @@ export function SigningDialog({
         ผิดตั้งแต่แรก: ฝั่ง BDI เห็นรหัสของฉบับที่หน่วยงานข้ามไปแล้วรวมอยู่ในบรรทัดนี้ด้วย
       */}
       <p className="mt-4 text-[13px] leading-relaxed text-ink-muted">
-        ระบบจะบันทึกชื่อ เวลา และเอกสารทุกฉบับที่คุณเห็นชอบไว้เป็นหลักฐาน
+        ระบบจะบันทึกชื่อ เวลา และเอกสารทุกฉบับที่คุณ{acknowledgeLabel}ไว้เป็นหลักฐาน
         และประทับลายมือชื่อของคุณลงในเอกสารข้อตกลง
       </p>
       {notApplicable.length > 0 ? (

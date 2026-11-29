@@ -214,6 +214,9 @@ export function LegalApprovalView({
           documents={[document]}
           perDocument={actor === "organization"}
           signLabel="อนุมัติ"
+          // เอกสารเวอร์ชันใหม่ — หน่วยงาน "รับทราบ" ฉบับที่ปรับปรุง ไม่ใช่ "เห็นชอบ" เหมือนตอนลงทะเบียน (feedback_261126_08)
+          // การขอเข้าร่วมเอกสาร optional ยังเป็นการเห็นชอบครั้งแรก จึงคงคำเดิม
+          acknowledgeLabel={approval.optionalRequest ? "เห็นชอบ" : "รับทราบ"}
           submit={async (payload) => {
             try {
               await submit(payload);
