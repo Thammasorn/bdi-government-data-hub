@@ -69,6 +69,8 @@ export function LegalApprovalView({
   const actor = detail.canSign ? "organization" : detail.canApprove ? "bdi" : null;
   const settled = approval.status === "ACTIVE" || approval.status === "SUPERSEDED";
   const pending = approval.status === "PENDING_ORG_APPROVAL" || approval.status === "PENDING_BDI_APPROVAL";
+  // หน่วยงาน "รับทราบ" เอกสารเวอร์ชันใหม่ — ขอเข้าร่วมเอกสาร optional และ BDI ยังเป็น "อนุมัติ" (feedback_261126_06)
+  const actLabel = actor === "organization" && !approval.optionalRequest ? "รับทราบ" : "อนุมัติ";
 
   const submit = async (signature: SigningPayload) => {
     await api.post(`/api/legal-status/approvals/${approval.id}/${actor === "bdi" ? "approve" : "sign"}`, signature);
@@ -109,12 +111,12 @@ export function LegalApprovalView({
                 {actor === "organization"
                   ? approval.optionalRequest
                     ? "อ่านเอกสารให้ครบแล้วอนุมัติ เพื่อให้หน่วยงานเข้าร่วมเอกสารฉบับนี้"
-                    : "BDI เผยแพร่เอกสารเวอร์ชันใหม่ อ่านให้ครบแล้วอนุมัติ หน่วยงานจะทำรายการชุดข้อมูลได้อีกครั้งเมื่อ BDI อนุมัติแล้ว"
+                    : "BDI เผยแพร่เอกสารเวอร์ชันใหม่ อ่านให้ครบแล้วกดรับทราบ หน่วยงานจะทำรายการชุดข้อมูลได้อีกครั้งเมื่อ BDI อนุมัติแล้ว"
                   : "หน่วยงานลงนามเอกสารเวอร์ชันนี้แล้ว ตรวจเอกสารแล้วอนุมัติ"}
               </p>
             </div>
             <Button className="shrink-0" onClick={() => setSigning(true)}>
-              อนุมัติ
+              {actLabel}
             </Button>
           </div>
         </Card>
@@ -139,7 +141,8 @@ export function LegalApprovalView({
                 ? [
                     { label: "เวอร์ชัน", value: detail.current.versionDisplay },
                     { label: "วันที่มีผล", value: thaiDate(detail.current.effectiveAt) },
-                    { label: "วันที่อนุมัติ", value: thaiDate(detail.current.approvedAt) },
+                    // ค่าเดียวกับ "วันที่ลงนาม" ในหน้าเอกสาร — ใช้ป้ายเดียวกัน (feedback_261126_05)
+                    { label: "วันที่ลงนาม", value: thaiDate(detail.current.approvedAt) },
                   ]
                 : [],
             },
@@ -151,7 +154,7 @@ export function LegalApprovalView({
               highlight: pending,
               note: actor
                 ? actor === "organization"
-                  ? "ฉบับนี้ต้องดำเนินการ — เปิดอ่านให้ครบแล้วกด \"อนุมัติ\" ด้านบน"
+                  ? `ฉบับนี้ต้องดำเนินการ — เปิดอ่านให้ครบแล้วกด "${actLabel}" ด้านบน`
                   : "ฉบับนี้ต้องดำเนินการ — ตรวจเอกสารแล้วกด \"อนุมัติ\" ด้านบน"
                 : undefined,
               document,
@@ -198,7 +201,7 @@ export function LegalApprovalView({
             show({
               tone: "success",
               title: actor === "bdi" ? "อนุมัติเรียบร้อย" : "ลงนามเรียบร้อย",
-              detail: "ระบบบันทึกการอนุมัติและแจ้งผู้เกี่ยวข้องแล้ว",
+              detail: `ระบบบันทึกการ${actLabel}และแจ้งผู้เกี่ยวข้องแล้ว`,
             });
             setRound((r) => r + 1);
             void load();
@@ -213,8 +216,8 @@ export function LegalApprovalView({
           requestId={approval.id}
           documents={[document]}
           perDocument={actor === "organization"}
-          signLabel="อนุมัติ"
-          // เอกสารเวอร์ชันใหม่ — หน่วยงาน "รับทราบ" ฉบับที่ปรับปรุง ไม่ใช่ "เห็นชอบ" เหมือนตอนลงทะเบียน (feedback_261126_08)
+          signLabel={actLabel}
+          // ปุ่มรายฉบับในกล่อง — เอกสารเวอร์ชันใหม่ "รับทราบ" ฉบับที่ปรับปรุง ไม่ใช่ "เห็นชอบ" เหมือนตอนลงทะเบียน (feedback_261126_08)
           // การขอเข้าร่วมเอกสาร optional ยังเป็นการเห็นชอบครั้งแรก จึงคงคำเดิม
           acknowledgeLabel={approval.optionalRequest ? "เห็นชอบ" : "รับทราบ"}
           submit={async (payload) => {

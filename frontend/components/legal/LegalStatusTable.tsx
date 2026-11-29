@@ -191,6 +191,9 @@ export function LegalStatusTable({ base = "/legal-documents" }: { base?: string 
       className: "w-px whitespace-nowrap text-right",
       cell: (row) => {
         const canAct = canActOn(row);
+        // หน่วยงานรับทราบเอกสารเวอร์ชันใหม่ (มีเวอร์ชันที่ใช้อยู่แล้ว) — ขอเข้าร่วมเอกสาร optional และ BDI ยังเป็น "อนุมัติ" (feedback_261126_06)
+        const actLabel =
+          row.pending?.status === "PENDING_ORG_APPROVAL" && row.currentVersion ? "รับทราบ" : "อนุมัติ";
         // หน่วยงานที่ถูกระงับขอเข้าร่วมไม่ได้ (server ตอบ organization_not_active) — ไม่แสดงปุ่มที่กดแล้ววนกลับมาที่เดิม
         const canRequest =
           !row.pending &&
@@ -213,7 +216,7 @@ export function LegalStatusTable({ base = "/legal-documents" }: { base?: string 
                 )
               }
             >
-              {canAct ? "อนุมัติ" : "ดูรายละเอียด"}
+              {canAct ? actLabel : "ดูรายละเอียด"}
             </Button>
             {canRequest ? (
               <Button size="sm" variant="secondary" onClick={() => setRequesting(row)}>
