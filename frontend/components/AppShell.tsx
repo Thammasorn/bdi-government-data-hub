@@ -87,7 +87,12 @@ const isGroup = (entry: NavEntry): entry is NavGroup => "children" in entry;
  */
 const PROJECT_INFO_ITEM: NavItem = { href: "/about", label: "ข้อมูลโครงการ" };
 
-/** สถานะเอกสารทางกฎหมายของหน่วยงาน — ต่อจากชุดข้อมูล ก่อนข้อมูลโครงการ (card "[Enhance] Legal Document Management") */
+/**
+ * สถานะเอกสารทางกฎหมายของหน่วยงาน (card "[Enhance] Legal Document Management")
+ *
+ * เดิมเป็นช่องของตัวเองต่อจากชุดข้อมูล BDI ขอเมื่อ 2026-11-26 (card feedback_261126_02) ให้ย้ายมาเป็นเมนูย่อยตัวสุดท้าย
+ * ของ "หน่วยงาน" เพราะเป็นเอกสารของหน่วยงาน แถบหัวจึงเหลือแค่ หน่วยงาน กับ ชุดข้อมูล
+ */
 const LEGAL_ITEM: NavItem = { href: "/legal-documents", label: "เอกสารทางกฎหมาย" };
 
 /** ช่องของทุกบทบาท ต่อท้ายช่องที่แต่ละบทบาทเห็นไม่เหมือนกัน */
@@ -140,10 +145,10 @@ function roleNavItems(
         children: [
           { href: "/admin/organizations", label: ORGANIZATION_LABEL },
           { href: "/representatives", label: REPRESENTATIVE_LABEL },
+          LEGAL_ITEM,
         ],
       },
       { label: DATASET_GROUP, children: [{ href: "/admin/datasets", label: DATASET_LABEL }] },
-      LEGAL_ITEM,
       // ผู้ประสานงานและผู้มีอำนาจอนุมัติของ BDI (feedback "features 1 full" แถว 15) — ไม่ใช่ "ภาพรวม" เพราะจะอ่านซ้ำกับ
       // "หน้าแรก" ที่อยู่ติดกัน ผู้ดูแลระบบเห็นตัวเลขชุดเดียวกันบนหน้า ภาพรวม ของ /console แทน
       { href: "/admin/statistics", label: "สถิติ" },
@@ -182,9 +187,9 @@ function roleNavItems(
           label: ORGANIZATION_GROUP,
           children: [
             { href: `/organizations/${organizationId}`, label: ORGANIZATION_LABEL },
-            // คำขอเปลี่ยนแปลงผู้แทนมีได้เฉพาะหน่วยงานที่ลงทะเบียนเสร็จแล้ว
+            // คำขอเปลี่ยนแปลงผู้แทนและเอกสารที่ลงนามแล้วมีได้เฉพาะหน่วยงานที่ลงทะเบียนเสร็จแล้ว — ระงับแล้วยังดูได้เหมือนเมนูอื่น
             ...(organizationStatus === "ACTIVE" || frozen
-              ? [{ href: "/representatives", label: REPRESENTATIVE_LABEL }]
+              ? [{ href: "/representatives", label: REPRESENTATIVE_LABEL }, LEGAL_ITEM]
               : []),
           ],
         },
@@ -200,8 +205,6 @@ function roleNavItems(
             },
           ],
         },
-        // มีเอกสารที่ลงนามแล้วเมื่อหน่วยงานลงทะเบียนเสร็จ — ระงับแล้วยังดูได้เหมือนเมนูอื่น
-        ...(organizationStatus === "ACTIVE" || frozen ? [LEGAL_ITEM] : []),
       ]
     : [];
 }
@@ -214,6 +217,7 @@ function isActive(pathname: string, href: string): boolean {
     pathname === path ||
     (path === "/console" && pathname.startsWith("/console/")) ||
     (path === "/representatives" && pathname.startsWith("/representatives/")) ||
+    (path === "/legal-documents" && pathname.startsWith("/legal-documents/")) ||
     (path.startsWith("/console/") && pathname.startsWith(`${path}/`))
   );
 }
