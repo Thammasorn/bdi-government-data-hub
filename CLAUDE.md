@@ -428,7 +428,10 @@ signatory included — presses `อนุมัติ` (BDI settled it on 2026-0
 "approver" was the part that had to be asked). Before that the three gates carried four different
 words between them and two were the wrong way round: the officer pressed "อนุมัติ" while the
 signatory pressed "ผ่านการตรวจสอบ". The per-document `เห็นชอบ` inside `SigningDialog` is not one
-of these — it attests to one annexe and becomes a `legal_acceptance` row.
+of these — it attests to one annexe and becomes a `legal_acceptance` row. One exception, BDI's
+(card feedback_261126_06, 2026-11-29): on a **new version of a legal document the organisation has
+already signed**, its approver presses `รับทราบ`, in the table row and on the signing page
+(`LegalStatusTable` / `LegalApprovalView`). Joining an optional document and BDI's own step stay `อนุมัติ`.
 
 Those names all come from `ROLE_LABELS` now, through `REVIEW_TASK_ROLE` + `REVIEW_TASK_ACTION` in
 `lib/roles.ts` (and the mirror of both in `frontend/lib/status.ts`). Before that, one role had
