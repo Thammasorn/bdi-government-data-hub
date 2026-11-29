@@ -9,7 +9,7 @@ export function LegalLockNotice({ className = "mb-6" }: { className?: string }) 
     <div role="status" className={`${className} rounded-xl border-l-[3px] border-warning bg-warning-bg p-5`}>
       <p className="text-[13px] font-semibold text-warning">มีเอกสารกฎหมายเวอร์ชันใหม่ที่ต้องลงนาม</p>
       <p className="mt-1.5 text-[15px] leading-relaxed text-ink">
-        หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อนจึงจะทำรายการชุดข้อมูลได้ ผู้มีอำนาจอนุมัติของหน่วยงานอนุมัติได้ที่หน้า{" "}
+        หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อนจึงจะทำรายการชุดข้อมูลได้ โปรดแจ้งผู้มีอำนาจอนุมัติของหน่วยงานอนุมัติได้ที่หน้า{" "}
         <Link href="/legal-documents" className="font-medium text-navy-700 underline underline-offset-2">
           เอกสารทางกฎหมาย
         </Link>

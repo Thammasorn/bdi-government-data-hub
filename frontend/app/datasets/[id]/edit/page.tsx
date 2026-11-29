@@ -211,7 +211,7 @@ export default function EditDatasetRequestPage() {
           show({
             tone: "info",
             title: "หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อน จึงแก้ไขคำขอไม่ได้",
-            detail: "ผู้มีอำนาจอนุมัติของหน่วยงานอนุมัติได้ที่หน้าเอกสารทางกฎหมาย",
+            detail: "โปรดแจ้งผู้มีอำนาจอนุมัติของหน่วยงานอนุมัติได้ที่หน้าเอกสารทางกฎหมาย",
           });
           router.replace(`/datasets/${request.id}`);
           return;

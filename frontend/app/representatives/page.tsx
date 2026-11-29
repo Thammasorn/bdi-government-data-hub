@@ -3,16 +3,18 @@
 import { Fragment, Suspense, useEffect, useState } from "react";
 
 import { DataTable, EmptyState, type Column } from "@/components/console/DataTable";
-import { FilterSelect, Panel, SearchBox } from "@/components/console/ui";
+import { DeliveryChip } from "@/components/console/DeliveryChip";
+import { Badge, FilterSelect, Panel, SearchBox } from "@/components/console/ui";
 import { RepresentativeShell } from "@/components/representatives/Shell";
 import { Button } from "@/components/ui/Button";
 import { Card } from "@/components/ui/Card";
 import { Modal } from "@/components/ui/Modal";
 import { Spinner } from "@/components/ui/Spinner";
+import { INVITATION_STATUS_META, invitationState } from "@/lib/admin";
 import { api } from "@/lib/api";
-import type { Representative, SeatSummary } from "@/lib/representatives";
+import type { Representative, RepresentativeInvitation, SeatSummary } from "@/lib/representatives";
 import { useRequireAuth } from "@/lib/require-auth";
-import { ROLE_LABELS, isBdiStaff } from "@/lib/status";
+import { ROLE_LABELS, formatThaiDate, isBdiStaff } from "@/lib/status";
 import { qs, useUrlFilters } from "@/lib/use-admin";
 
 function statusOf(person: Representative) {
@@ -37,6 +39,75 @@ function DetailGroup({ title, rows }: { title: string; rows: [string, string | n
           </Fragment>
         ))}
       </dl>
+    </section>
+  );
+}
+
+/**
+ * ประวัติคำเชิญของผู้แทนหนึ่งคน (การ์ด feedback_261126_01) — ถามเมื่อเปิดกล่อง ไม่ใส่มาในทุกแถวของรายชื่อ
+ * คำและสีเดียวกับแผง "คำเชิญของบัญชีนี้" ในคอนโซล
+ */
+function InvitationHistory({ person }: { person: Representative }) {
+  const [invitations, setInvitations] = useState<RepresentativeInvitation[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setInvitations(null);
+    setError(null);
+    api
+      .get<{ invitations: RepresentativeInvitation[] }>(
+        `/api/representative-changes/representatives/${person.userAccountId}/invitations${qs({ organizationId: person.organization?.id })}`,
+      )
+      .then((data) => setInvitations(data.invitations))
+      .catch((err: Error) => setError(err.message));
+  }, [person.userAccountId, person.organization?.id]);
+
+  return (
+    <section>
+      <h3 className="mb-2 text-sm font-semibold text-navy-800">ประวัติการส่งคำเชิญ</h3>
+      {error ? (
+        <p className="text-sm text-danger">{error}</p>
+      ) : invitations === null ? (
+        <Spinner />
+      ) : invitations.length === 0 ? (
+        <p className="text-sm text-ink-muted">ไม่มีประวัติคำเชิญ</p>
+      ) : (
+        <ul className="divide-y divide-line rounded-xl border border-line">
+          {invitations.map((k) => (
+            <li key={k.id} className="space-y-1.5 px-4 py-3 text-sm">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge meta={INVITATION_STATUS_META[invitationState(k)]} />
+                <DeliveryChip delivery={k.emailDelivery} />
+                {k.roleCode !== person.roleCode ? <span className="text-ink-muted">{k.roleLabel}</span> : null}
+              </div>
+              <dl className="grid grid-cols-[8.5rem_1fr] gap-x-4 gap-y-0.5">
+                <dt className="text-ink-muted">วันที่ส่งคำเชิญ</dt>
+                <dd className="text-ink">{formatThaiDate(k.issuedAt)}</dd>
+                <dt className="text-ink-muted">วันหมดอายุ</dt>
+                <dd className="text-ink">{formatThaiDate(k.expiresAt)}</dd>
+                {k.remindedAt ? (
+                  <>
+                    <dt className="text-ink-muted">ส่งอีเมลเตือน</dt>
+                    <dd className="text-ink">{formatThaiDate(k.remindedAt)}</dd>
+                  </>
+                ) : null}
+                {k.usedAt ? (
+                  <>
+                    <dt className="text-ink-muted">เปิดใช้งานเมื่อ</dt>
+                    <dd className="text-ink">{formatThaiDate(k.usedAt)}</dd>
+                  </>
+                ) : null}
+                {k.revokedAt ? (
+                  <>
+                    <dt className="text-ink-muted">ยกเลิกเมื่อ</dt>
+                    <dd className="text-ink">{formatThaiDate(k.revokedAt)}</dd>
+                  </>
+                ) : null}
+              </dl>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
@@ -74,6 +145,7 @@ function PersonDialog({ person, onClose }: { person: Representative | null; onCl
                 ["เบอร์โทรศัพท์", phone],
               ]}
             />
+            <InvitationHistory person={person} />
           </div>
           {person.openRequests.length ? (
             <p className="mt-5 text-sm text-coral-700">อยู่ในคำขอ {person.openRequests.join(", ")} ที่ยังไม่จบ</p>

@@ -48,6 +48,7 @@ import {
   roleIdByCode,
   type RevokedKey,
 } from "../lib/iam.js";
+import { latestBySubject } from "../lib/delivery-view.js";
 import { queueInvitationEmail } from "../lib/email-queue.js";
 import { NotificationType, bdiOfficerIds, notifyUsers, organizationMemberIds } from "../lib/notify.js";
 import {
@@ -434,6 +435,52 @@ representativeChangeRouter.get("/representatives", async (req, res) => {
     organizations,
     total: rows.length,
     representatives: query.pageSize ? rows.slice(start, start + query.pageSize) : rows,
+  });
+});
+
+/**
+ * ประวัติคำเชิญของผู้แทนหนึ่งคน — ส่วน "ประวัติการส่งคำเชิญ" ในกล่อง view detail ของรายชื่อ (การ์ด feedback_261126_01)
+ * เฉพาะคีย์ของหน่วยงานนี้ในบทบาทผู้แทน หน่วยงานจึงไม่เห็นคำเชิญที่คนเดียวกันได้รับจากที่อื่น และไม่ส่ง `revokedReason`
+ * ซึ่งเป็นข้อความที่เจ้าหน้าที่ BDI พิมพ์เอง
+ */
+representativeChangeRouter.get("/representatives/:userAccountId/invitations", async (req, res) => {
+  const session = req.session!;
+  const userAccountId = z.string().uuid().safeParse(req.params.userAccountId);
+  const requested = z.string().uuid().optional().catch(undefined).parse(req.query.organizationId);
+  const organizationId = seesAllOrganizations(session) ? requested : (session.organizationId ?? undefined);
+  if (!userAccountId.success || !organizationId) {
+    res.status(400).json({ error: "bad_request", message: "ต้องระบุผู้แทนและหน่วยงาน" });
+    return;
+  }
+  if (!canView(session, organizationId)) {
+    res.status(403).json({ error: "forbidden", message: "คุณไม่มีสิทธิ์ดูข้อมูลนี้" });
+    return;
+  }
+
+  const roleIds = await Promise.all(REPRESENTATIVE_ROLES.map((code) => roleIdByCode(prisma, code)));
+  const keys = await prisma.activationKey.findMany({
+    where: { userAccountId: userAccountId.data, organizationId, roleId: { in: roleIds } },
+    orderBy: { issuedAt: "desc" },
+    select: {
+      id: true,
+      status: true,
+      issuedAt: true,
+      expiresAt: true,
+      usedAt: true,
+      revokedAt: true,
+      remindedAt: true,
+      role: { select: { code: true } },
+    },
+  });
+  const deliveries = await latestBySubject(prisma, NotificationType.USER_ACTIVATION_INVITATION, keys.map((k) => k.id));
+
+  res.json({
+    invitations: keys.map(({ role, ...k }) => ({
+      ...k,
+      roleCode: role.code,
+      roleLabel: ROLE_LABELS[role.code as RoleCode] ?? role.code,
+      emailDelivery: deliveries.get(k.id) ?? null,
+    })),
   });
 });
 
