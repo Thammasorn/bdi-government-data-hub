@@ -15,7 +15,7 @@ import { useToast } from "@/components/ui/Toast";
 import { api, ApiError } from "@/lib/api";
 import { takeSubmitErrors, touchedFromValues } from "@/lib/submit-errors";
 import { useRequireAuth } from "@/lib/require-auth";
-import { isLegalLocked } from "@/components/legal/LegalLockNotice";
+import { isLegalLocked, legalLockToast } from "@/components/legal/LegalLockNotice";
 import { labelOf, useDatasetChoices } from "@/lib/dataset-choices";
 import {
   ASSIGN_LABELS,
@@ -210,8 +210,7 @@ export default function EditDatasetRequestPage() {
         if (isLegalLocked(user?.organization)) {
           show({
             tone: "info",
-            title: "หน่วยงานต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อน จึงแก้ไขคำขอไม่ได้",
-            detail: "โปรดแจ้งผู้มีอำนาจอนุมัติของหน่วยงานอนุมัติได้ที่หน้าเอกสารทางกฎหมาย",
+            ...legalLockToast(user?.roles ?? [], user?.organization),
           });
           router.replace(`/datasets/${request.id}`);
           return;

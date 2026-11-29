@@ -23,8 +23,17 @@ export interface SessionUser {
   lastName: string | null;
   roles: Role[];
   organizationId: string | null;
-  /** `accessStatus` แยกจาก `status`: หน่วยงานที่ใช้งานอยู่แต่ต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อน */
-  organization?: { id: string; name: string; status: string; accessStatus?: "ACTIVE" | "LEGAL_DOCS_UPDATE_REQUIRED" } | null;
+  /**
+   * `accessStatus` แยกจาก `status`: หน่วยงานที่ใช้งานอยู่แต่ต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อน
+   * `legalLockStage` มีเฉพาะตอนล็อก: ORGANIZATION = ยังมีเอกสารรอผู้มีอำนาจของหน่วยงานรับทราบ · BDI = รับทราบครบแล้ว รอ BDI อนุมัติ
+   */
+  organization?: {
+    id: string;
+    name: string;
+    status: string;
+    accessStatus?: "ACTIVE" | "LEGAL_DOCS_UPDATE_REQUIRED";
+    legalLockStage?: "ORGANIZATION" | "BDI";
+  } | null;
   /**
    * มีค่าเมื่อผู้ใช้ **เคย** สังกัดหน่วยงาน แล้วถูกถอดออกเพราะมีคนมารับหน้าที่แทน
    * ต่างจาก `organizationId === null` เฉย ๆ ซึ่งแปลว่ายังไม่เคยมีหน่วยงานเลย —

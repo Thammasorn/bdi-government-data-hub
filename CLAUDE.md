@@ -73,6 +73,9 @@ The spec lives in Notion, not here. `docs/` holds the expanded, buildable versio
   จนผู้มีอำนาจของหน่วยงานลงนามและผู้มีอำนาจอนุมัติของ BDI อนุมัติ (`legal.organization_legal_approval` + review_task สองด่าน,
   `lib/legal-reacceptance.ts`, `/api/legal-status`) · ล็อกกันเฉพาะงานชุดข้อมูล · คำขอลงทะเบียนที่เปิดอยู่ได้ชุดเอกสารใหม่ หรือถูกย้อนกลับไปที่ผู้มีอำนาจ
   ถ้าผ่านด่านนั้นแล้ว · `display_version_number` คือเลขที่ผู้ใช้เห็น (`{{document.version}}`) · กรณีทดสอบและ `seed:legal-reacceptance`
+  · กล่องแจ้งล็อก (`LegalLockNotice`) เลือกข้อความตามบทบาทและด่าน: `/me` ส่ง `organization.legalLockStage` (`ORGANIZATION` =
+  ยังมีงานที่ BDI เปิดรอผู้มีอำนาจรับทราบ · `BDI` = รับทราบครบแล้ว) จาก `sessionOrganization()` ใน `routes/auth.ts` — ผู้ประสานงานถูกบอกให้แจ้งผู้มีอำนาจ
+  ผู้มีอำนาจถูกบอกให้กดรับทราบเอง และเมื่อรอ BDI ทั้งคู่เห็น "รอ BDI อนุมัติ" (card "แก้คำเตือนเรื่องมีเอกสารกฎหมายเวอร์ชั่นใหม่", 2026-11-29)
 - `docs/27-document-snapshot-migration.md` — **runbook ขึ้นระบบ `legal.document_snapshot`** ทุกไซต์ (compose / Azure): สำรอง →
   build → migration ตอนบูต → `backfill:signed-document-values` ดูก่อนแล้ว `--write` → SQL ตรวจผล · การย้อน · ตารางบันทึกการขึ้นระบบ
 - `docs/17-legal-document-rendering.md` — เอกสารข้อตกลง A0–A3: ทำไมต้องเดินทาง

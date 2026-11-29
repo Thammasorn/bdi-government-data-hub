@@ -2,6 +2,8 @@ import { Router } from "../lib/async-route.js";
 import { z } from "zod";
 import bcrypt from "bcryptjs";
 import {
+  OrganizationAccessStatus,
+  OrganizationLegalApprovalStatus,
   OtpPurpose,
   RoleAssignmentStatus,
   SessionRevokeReason,
@@ -1411,12 +1413,32 @@ async function sessionOrganization(organizationId: string | null) {
     where: { id: organizationId },
     select: { id: true, nameTh: true, status: true, accessStatus: true },
   });
-  return organization && {
+  if (!organization) return null;
+  const locked = organization.accessStatus === OrganizationAccessStatus.LEGAL_DOCS_UPDATE_REQUIRED;
+  return {
     id: organization.id,
     name: organization.nameTh,
     status: organization.status,
     /** LEGAL_DOCS_UPDATE_REQUIRED = ต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ก่อน (lib/legal-reacceptance.ts) — หน้าจอใช้วาดกล่องแจ้ง */
     accessStatus: organization.accessStatus,
+    /**
+     * ล็อกค้างอยู่ที่ด่านไหน — มีเฉพาะตอนล็อก กล่องแจ้งใช้เลือกข้อความตามบทบาทของผู้อ่าน (card "แก้คำเตือนเรื่องมีเอกสารกฎหมายเวอร์ชั่นใหม่")
+     * ORGANIZATION = ยังมีเอกสารรอผู้มีอำนาจของหน่วยงานรับทราบ · BDI = รับทราบครบแล้ว รอ BDI อนุมัติ
+     * นับเฉพาะงานที่ BDI เปิดตอนเผยแพร่ (`requestedByUserId: null`) — เงื่อนไขเดียวกับที่ปลดล็อกใน lib/legal-reacceptance.ts
+     * งานขอเข้าร่วมเอกสาร optional ที่ผู้มีอำนาจเปิดเองไม่ได้ล็อกหน่วยงาน จึงไม่นับ
+     */
+    ...(locked && {
+      legalLockStage:
+        (await prisma.organizationLegalApproval.count({
+          where: {
+            organizationId: organization.id,
+            status: OrganizationLegalApprovalStatus.PENDING_ORG_APPROVAL,
+            requestedByUserId: null,
+          },
+        })) > 0
+          ? ("ORGANIZATION" as const)
+          : ("BDI" as const),
+    }),
   };
 }
 

@@ -205,7 +205,7 @@ export function LegalApprovalView({
             });
             setRound((r) => r + 1);
             void load();
-            // ปลดล็อกหน่วยงานแล้วเมนูและกล่องแจ้งต้องเปลี่ยนตาม
+            // ปลดล็อกหน่วยงานแล้ว หรือรับทราบครบจนล็อกย้ายไปรอ BDI (`legalLockStage`) — เมนูและกล่องแจ้งต้องเปลี่ยนตาม
             void refresh();
           }}
           onStale={(message) => {
