@@ -7,7 +7,7 @@ import { Timeline } from "@/components/organization/Timeline";
 import { ApprovalSteps } from "@/components/review/ApprovalSteps";
 import { OrganizationFrozenNotice } from "@/components/review/OrganizationFrozenNotice";
 import { ChangeRequestSections } from "@/components/representatives/RequestSections";
-import { ChangeStatusBadge, HeadcountTable } from "@/components/representatives/Shell";
+import { ChangeStatusBadge, HeadcountCard } from "@/components/representatives/Shell";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -19,6 +19,14 @@ import { api, ApiError } from "@/lib/api";
 import { confirmMessage, type ChangeDetail } from "@/lib/representatives";
 import { useRequireAuth } from "@/lib/require-auth";
 import { formatThaiDate, isOrganizationFrozen } from "@/lib/status";
+
+/** ตารางที่บันทึกไว้ตอนคำขอปิด เป็นของเวลาไหน — วันที่มาจากคอลัมน์ที่เขียนพร้อมตาราง */
+function frozenHeadcountLabel(request: ChangeDetail): string {
+  const at = (iso: string | null) => (iso ? ` ${formatThaiDate(iso)}` : "");
+  if (request.status === "REJECTED") return `ตัวเลข ณ วันที่ BDI ไม่อนุมัติคำขอ${at(request.rejectedAt)}`;
+  if (request.status === "CANCELLED") return `ตัวเลข ณ วันที่ยกเลิกคำขอ${at(request.cancelledAt)}`;
+  return `ตัวเลข ณ วันที่ BDI ยืนยันคำขอ${at(request.confirmedAt)} ก่อนระบบดำเนินการ`;
+}
 
 /** รายการของผู้ดูแลระบบ — เมนู คำขอ ใน /console */
 export const CONSOLE_LIST = "/console/registrations/representatives";
@@ -276,12 +284,11 @@ export function ChangeRequestDetailView({ id }: { id: string }) {
 
       <div className="flex flex-col gap-6">
         {request.headcount ? (
-          <Card>
-            <CardHeader title="จำนวนหลังดำเนินการ" />
-            <div className="px-6 py-4">
-              <HeadcountTable rows={request.headcount} />
-            </div>
-          </Card>
+          <HeadcountCard
+            rows={request.headcount}
+            description={request.headcountFrozen ? frozenHeadcountLabel(request) : undefined}
+            warn={request.canEdit}
+          />
         ) : null}
 
         <ChangeRequestSections request={request} />

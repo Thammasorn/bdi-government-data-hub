@@ -61,7 +61,9 @@ import { fullNameTh } from "../lib/person-name.js";
 import {
   changeProgress,
   changeRequestSummary,
+  computeHeadcount,
   evaluateChangeRequest,
+  headcountSnapshot,
   listRepresentatives,
   loadChangeRequest,
   maskCid,
@@ -71,6 +73,7 @@ import {
   statusesOfNode,
   statusesOfRoles,
   type ChangeRequestRow,
+  type HeadcountRow,
 } from "../lib/representative-change.js";
 import { nextRepresentativeChangeNumber } from "../lib/request-number.js";
 import { ROLE_LABELS } from "../lib/roles.js";
@@ -235,6 +238,12 @@ async function detailOf(request: ChangeRequestRow, options: { bdiView: boolean; 
   const underReview =
     request.status === RepresentativeChangeStatus.SUBMITTED || request.status === RepresentativeChangeStatus.UNDER_REVIEW;
   const evaluation = options.bdiView && underReview ? await evaluateChangeRequest(prisma, request) : null;
+  // ตารางจำนวนเห็นทั้งสองฝั่ง — ใบที่ยังเปิดคำนวณจากข้อมูลตอนนี้ ใบที่ปิดแล้วอ่านตารางที่บันทึกไว้ตอนปิด
+  // เพราะหลังยืนยัน คนที่ถูกยกเลิกหายไปแล้วและคนที่เพิ่มถูกนับเป็นปัจจุบัน คำนวณใหม่จะได้ตัวเลขที่ไม่เกี่ยวกับใบนี้
+  const open = editable(request.status) || underReview;
+  const headcount: HeadcountRow[] | null = open
+    ? (evaluation?.headcount ?? (await computeHeadcount(prisma, request)))
+    : ((request.headcountSnapshotJson as unknown as HeadcountRow[] | null) ?? null);
   return {
     id: request.id,
     requestNumber: request.requestNumber,
@@ -254,8 +263,9 @@ async function detailOf(request: ChangeRequestRow, options: { bdiView: boolean; 
     attachment: letter ? publicAttachment(letter) : null,
     timeline,
     progress: changeProgress(request.status, timeline.at(-1) ?? null),
-    // จำนวนหลังดำเนินการเป็นข้อมูลให้ BDI ตัดสิน ฝั่งหน่วยงานไม่ได้รับ
-    headcount: evaluation?.headcount ?? null,
+    // จำนวนเป็นของทั้งสองฝั่ง ผลตรวจบัญชี (`review`) เป็นของ BDI เท่านั้น
+    headcount,
+    headcountFrozen: !open,
     review: evaluation
       ? {
           accountChecks: evaluation.accountChecks,
@@ -1005,6 +1015,7 @@ representativeChangeRouter.post("/:id/cancel", async (req, res) => {
   }
   if (await refuseIfOrganizationFrozen(res, request.organizationId)) return;
   const closed = await prisma.$transaction(async (tx) => {
+    const headcount = await computeHeadcount(tx, request);
     const moved = await tx.representativeChangeRequest.updateMany({
       where: {
         id: request.id,
@@ -1016,6 +1027,7 @@ representativeChangeRouter.post("/:id/cancel", async (req, res) => {
         cancelledBy: session.sub,
         cancellationReason: parsed.data.reason,
         updatedBy: session.sub,
+        headcountSnapshotJson: headcountSnapshot(headcount),
       },
     });
     if (moved.count === 0) return false;
@@ -1318,6 +1330,8 @@ async function confirmRequest(requestId: string, actorId: string, note: string |
           confirmedAt: new Date(),
           confirmedBy: actorId,
           updatedBy: actorId,
+          // ตัวเลขชุดที่เจ้าหน้าที่ยืนยันจริง — นับภายใต้ล็อกเดียวกัน
+          headcountSnapshotJson: headcountSnapshot(evaluation.headcount),
         },
       });
 
@@ -1393,6 +1407,8 @@ async function returnOrReject(
     if (!reviewable(row.status)) throw new WorkflowError("task_closed", "คำขอนี้ถูกดำเนินการไปแล้ว", 409);
     const task = await activeTask(tx, SUBJECT, requestId);
     if (!task) throw new WorkflowError("task_closed", "คำขอนี้ถูกดำเนินการไปแล้ว", 409);
+    // ส่งกลับไม่บันทึก เพราะใบนั้นเปิดอีกครั้ง — นับก่อน closeItems
+    const headcount = action === "reject" ? await computeHeadcount(tx, row) : null;
     await startTask(tx, task.id, actorId);
     await completeTask(tx, {
       taskId: task.id,
@@ -1411,6 +1427,7 @@ async function returnOrReject(
               rejectedAt: new Date(),
               rejectedBy: actorId,
               updatedBy: actorId,
+              headcountSnapshotJson: headcountSnapshot(headcount!),
             },
     });
     if (action === "reject") await closeItems(tx, requestId, actorId);

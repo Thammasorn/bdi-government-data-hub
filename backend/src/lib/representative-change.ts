@@ -500,6 +500,11 @@ export async function computeHeadcount(db: Db, request: ChangeRequestRow): Promi
   return rows;
 }
 
+/** ตารางจำนวนในรูปที่เก็บลง `headcount_snapshot_json` ตอนคำขอปิด */
+export function headcountSnapshot(rows: HeadcountRow[]): Prisma.InputJsonValue {
+  return rows as unknown as Prisma.InputJsonValue;
+}
+
 export interface ChangeEvaluation {
   headcount: HeadcountRow[];
   accountChecks: AccountCheck[];

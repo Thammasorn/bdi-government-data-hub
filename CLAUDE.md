@@ -1077,7 +1077,14 @@ open requests: each confirmation counts live data, so two pressed together canno
 submit an out-of-range request; only roles the request changes are checked, and a role already over a lowered limit may move closer
 while still over. **The form never looks an account up by national ID**, so a coordinator cannot learn whether someone has an
 account or is suspended; `review` in the detail payload exists only for BDI, and added people's national IDs are masked to the
-organisation after submit. A removal deactivates the account (same effect as `POST /:id/deactivate`), or revokes the key of someone
+organisation after submit. **The headcount table ("จำนวนหลังดำเนินการ") is shown to both sides** (card "แสดงตารางผลกระทบต่อจำนวนใน
+คำขอเปลี่ยนแปลงแปลงผู้แทนหน่วยงาน", 2026-11-29): its numbers are the roster header's, so nothing leaks. An open request computes it live
+(`computeHeadcount()`); a closed one reads `headcount_snapshot_json`, written by confirm (the officer's own `evaluation.headcount`, under the
+lock), reject and cancel — after confirmation a recount would treat the added people as current and the removed as gone. A request closed
+before the column has `null` and shows no table. The form's table updates on every pick and keystroke from `previewHeadcount()` in
+`frontend/lib/representatives.ts`, a **deliberate copy** of `computeHeadcount()` and `overLimitRemedy()` fed by the roster call the form already
+makes; the preview page and everything after it show the server's numbers. Out-of-range is a warning on screen, never a submit gate.
+A removal deactivates the account (same effect as `POST /:id/deactivate`), or revokes the key of someone
 still invited. Every addition ends in an invitation through ThaID, in one of three shapes: a new `PENDING` account, a `PENDING`
 account with a dead invitation reused and overwritten from the request, or the invite-back of a `DEACTIVATED` one. Anything else
 (`ACTIVE`, `SUSPENDED`, a valid invitation, a clashing e-mail) blocks confirmation with the reason. Invitations are queued after commit

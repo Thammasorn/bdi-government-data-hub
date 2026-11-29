@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { RepresentativePicker } from "@/components/representatives/RepresentativePicker";
+import { HeadcountCard } from "@/components/representatives/Shell";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { Button } from "@/components/ui/Button";
 import { Card, CardHeader } from "@/components/ui/Card";
@@ -16,11 +17,13 @@ import { useToast } from "@/components/ui/Toast";
 import { api, ApiError } from "@/lib/api";
 import {
   emptyAddition,
+  previewHeadcount,
   ROLE_OPTIONS,
   validateAddition,
   type AdditionForm,
   type ChangeDetail,
   type Representative,
+  type SeatSummary,
 } from "@/lib/representatives";
 import { MAX_PHONE_EXTENSION } from "@/lib/organization-form";
 import { useRequireAuth } from "@/lib/require-auth";
@@ -45,6 +48,9 @@ export default function ChangeRequestFormPage() {
 
   const [request, setRequest] = useState<ChangeDetail | null>(null);
   const [people, setPeople] = useState<Representative[]>([]);
+  // รายชื่อตามที่ API ตอบ (ไม่รวมคนที่เลือกค้างไว้แต่หลุดจากรายชื่อแล้ว) กับหัวตาราง "ปัจจุบัน/สูงสุด" — ฐานของตารางจำนวน
+  const [roster, setRoster] = useState<Representative[]>([]);
+  const [seats, setSeats] = useState<SeatSummary[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [additions, setAdditions] = useState<AdditionForm[]>([]);
   const [file, setFile] = useState<UploadedFile | null>(null);
@@ -58,9 +64,9 @@ export default function ChangeRequestFormPage() {
     if (loading || !user) return;
     Promise.all([
       api.get<{ request: ChangeDetail }>(`/api/representative-changes/${id}`),
-      api.get<{ representatives: Representative[] }>("/api/representative-changes/representatives"),
+      api.get<{ representatives: Representative[]; summary: SeatSummary[] }>("/api/representative-changes/representatives"),
     ])
-      .then(([{ request: loaded }, { representatives }]) => {
+      .then(([{ request: loaded }, { representatives, summary }]) => {
         if (!loaded.canEdit) {
           router.replace(`/representatives/requests/${id}`);
           return;
@@ -90,6 +96,8 @@ export default function ChangeRequestFormPage() {
             openRequests: [],
           }));
         setPeople([...representatives, ...stale]);
+        setRoster(representatives);
+        setSeats(summary);
         setSelected(loaded.removals.map(keyOf));
         setAdditions(
           loaded.additions.map((a) => ({
@@ -370,6 +378,13 @@ export default function ChangeRequestFormPage() {
               </div>
             </div>
           </Card>
+
+          {seats.length ? (
+            <HeadcountCard
+              rows={previewHeadcount(seats, roster, selected, additions)}
+              description="ตัวเลขเปลี่ยนตามรายการในส่วนที่ 1 และ 2 ทันที"
+            />
+          ) : null}
 
           <Card id={SECTIONS[2].id} className="scroll-mt-24">
             <CardHeader tag={SECTIONS[2].tag} title={SECTIONS[2].title} />

@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { ChangeRequestSections } from "@/components/representatives/RequestSections";
+import { HeadcountCard } from "@/components/representatives/Shell";
 import { Breadcrumb } from "@/components/ui/Breadcrumb";
 import { Button } from "@/components/ui/Button";
 import { Spinner } from "@/components/ui/Spinner";
@@ -76,6 +77,7 @@ export default function ChangeRequestPreviewPage() {
       </header>
 
       <div className="flex flex-col gap-6">
+        {request.headcount ? <HeadcountCard rows={request.headcount} /> : null}
         <ChangeRequestSections request={request} />
       </div>
 

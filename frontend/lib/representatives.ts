@@ -162,6 +162,9 @@ export interface ChangeDetail {
   status: ChangeStatus;
   organization: { id: string; nameTh: string; status: OrganizationStatus };
   submittedAt: string | null;
+  confirmedAt: string | null;
+  rejectedAt: string | null;
+  cancelledAt: string | null;
   updatedAt: string;
   cancellationReason: string | null;
   removals: RemovalItem[];
@@ -171,8 +174,13 @@ export interface ChangeDetail {
   progress: JourneyProgress;
   createdBy: TimelineCreator | null;
   createdAt: string;
-  /** null = ฝั่งหน่วยงาน ซึ่งไม่เห็นจำนวนหลังดำเนินการ */
+  /**
+   * ตารางจำนวน — ทั้งหน่วยงานและ BDI เห็น ใบที่ยังเปิดคำนวณจากข้อมูลตอนนี้ ใบที่ปิดแล้วเป็นตารางที่บันทึกไว้ตอนปิด
+   * null = ใบที่ปิดก่อนระบบเริ่มบันทึกตาราง
+   */
   headcount: HeadcountRow[] | null;
+  /** `headcount` เป็นตารางที่บันทึกไว้ตอนคำขอปิด ไม่ใช่ตัวเลขตอนนี้ */
+  headcountFrozen: boolean;
   review: {
     accountChecks: { additionId: string; name: string; state: string; ok: boolean; message: string }[];
     overlaps: { name: string; requestNumber: string }[];
@@ -227,4 +235,78 @@ export function validateAddition(a: AdditionForm): Partial<Record<keyof Addition
   if (a.phoneNumberExtension.trim() && !isValidPhoneExtension(a.phoneNumberExtension.trim()))
     errors.phoneNumberExtension = PHONE_EXTENSION_MESSAGE;
   return errors;
+}
+
+const SECTION_REMOVALS = 'ส่วนที่ 1 "ยกเลิกรายชื่อผู้แทนเดิม"';
+const SECTION_ADDITIONS = 'ส่วนที่ 2 "เพิ่มรายชื่อผู้แทนใหม่"';
+
+/** สำเนาของ `overLimitRemedy()` ใน backend/src/lib/representative-change.ts — ข้อความต้องตรงกัน */
+function overLimitRemedy(used: number, removed: number, added: number, after: number, limit: number) {
+  const excess = used > limit ? after - used + 1 : after - limit;
+  const more = removed > 0 ? "เพิ่มอีก" : "";
+  const removeMore = `เลือกคนเดิม${more} ${excess} คนใน${SECTION_REMOVALS} เพื่อยกเลิกพร้อมกันในคำขอนี้`;
+  const addFewer = `ลดคนที่ขอเพิ่มลง ${excess} คนใน${SECTION_ADDITIONS}`;
+  const canRemove = used - removed >= excess;
+  const canAddFewer = added >= excess;
+  if (canRemove && canAddFewer) {
+    return `ถ้าต้องการเปลี่ยนตัว ต้อง${removeMore} ถ้าไม่ได้ต้องการเปลี่ยนตัว ต้อง${addFewer}`;
+  }
+  if (canRemove) return `ต้อง${removeMore}`;
+  if (canAddFewer) return `ต้อง${addFewer}`;
+  return `ต้องยกเลิกคนเดิมใน${SECTION_REMOVALS} และลดคนที่ขอเพิ่มใน${SECTION_ADDITIONS} รวมกันอีก ${excess} คน`;
+}
+
+/**
+ * ตารางจำนวนระหว่างกรอกคำขอ — สำเนาของ `computeHeadcount()` ใน backend/src/lib/representative-change.ts
+ *
+ * ฟอร์มต้องขยับตัวเลขทันทีที่เลือกคนหรือเปลี่ยนบทบาท จึงถาม API ทุกครั้งไม่ได้ ตัวเลขที่นับจริงยังเป็นของ server
+ * (หน้าตรวจสอบก่อนนำส่ง หน้ารายละเอียด และตอนเจ้าหน้าที่ยืนยัน) สำเนาที่ไม่ตรงจึงเป็นแค่ข้อบกพร่องของหน้าจอ
+ * แก้กติกาฝั่งใดต้องแก้อีกฝั่งด้วย
+ *
+ * `summary` คือ "ปัจจุบัน/สูงสุด" จากหัวรายชื่อผู้แทน (`roleSeatUsage()` ตัวเดียวกับ server) และ `roster` คือรายชื่อ
+ * ชุดเดียวกัน คนที่เลือกยกเลิกแต่ไม่อยู่ในรายชื่อแล้ว (ถูกยุติหรือคำเชิญหมดอายุไปก่อน) ไม่นับ ตรงกับ `removalStillValid()`
+ */
+export function previewHeadcount(
+  summary: SeatSummary[],
+  roster: Representative[],
+  removalKeys: string[],
+  additions: { roleCode: string }[],
+): HeadcountRow[] {
+  const keyOf = (p: Representative) => p.userRoleAssignmentId ?? p.activationKeyId ?? "";
+  const leaving = new Set(removalKeys);
+  return summary.map((seat) => {
+    const inRole = roster.filter((p) => p.roleCode === seat.roleCode);
+    const removed = inRole.filter((p) => leaving.has(keyOf(p))).length;
+    const added = additions.filter((a) => a.roleCode === seat.roleCode).length;
+    const used = seat.current;
+    const limit = seat.max;
+    const after = used - removed + added;
+    const changed = removed > 0 || added > 0;
+    const label = seat.roleLabel;
+
+    let problem: string | null = null;
+    let remedy: string | null = null;
+    if (changed) {
+      if (after < 1) {
+        problem = `หลังดำเนินการจะไม่เหลือ${label} ต้องมีอย่างน้อย 1 คน`;
+        remedy = `ต้องเพิ่ม${label}คนใหม่ใน${SECTION_ADDITIONS}ของคำขอนี้ หรือกด "เอาออก" อย่างน้อย 1 คนใน${SECTION_REMOVALS}`;
+      } else if (after > limit && !(used > limit && after < used)) {
+        problem = `หลังดำเนินการจะมี${label} ${after} คน เกินที่กำหนด ${limit} คน`;
+        remedy = overLimitRemedy(used, removed, added, after, limit);
+      }
+    }
+    let notice: string | null = null;
+    if (changed && !problem) {
+      const active = inRole.filter((p) => p.kind === "HOLDER" && p.accountStatus === "ACTIVE");
+      if (active.length > 0 && active.every((p) => leaving.has(keyOf(p)))) {
+        notice =
+          added > 0
+            ? `หลังดำเนินการ หน่วยงานจะไม่มี${label}ที่ใช้งานระบบได้ จนกว่าผู้ที่ได้รับเชิญจะเปิดใช้งานบัญชี ` +
+              `— คนเดิมถูกยุติการใช้งานทันทีที่คำขอได้รับการยืนยัน`
+            : `หลังดำเนินการ หน่วยงานจะไม่มี${label}ที่ใช้งานระบบได้ — คำขอนี้ไม่ได้เพิ่มคนใหม่ ` +
+              `และผู้ที่เหลืออยู่ในบทบาทนี้ยังใช้งานไม่ได้ (ถูกระงับ หรือยังไม่เปิดใช้งานบัญชี)`;
+      }
+    }
+    return { roleCode: seat.roleCode, roleLabel: label, current: used, removed, added, after, min: 1, max: limit, changed, problem, remedy, notice };
+  });
 }

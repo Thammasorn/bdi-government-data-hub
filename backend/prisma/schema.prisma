@@ -726,6 +726,10 @@ model RepresentativeChangeRequest {
   cancelledBy        String?   @map("cancelled_by") @db.Uuid
   cancellationReason String?   @map("cancellation_reason")
 
+  /// เบี่ยงจากดีไซน์: ไม่มีใน Excel — ตารางจำนวน (`HeadcountRow[]`) ณ ตอนที่คำขอปิด (ยืนยัน · ไม่อนุมัติ · ยกเลิก)
+  /// หลังยืนยันแล้วคำนวณใหม่ไม่ได้ คนที่ถูกยกเลิกหายไปแล้วและคนที่เพิ่มถูกนับเป็นปัจจุบัน — ว่าง = ปิดก่อนมีคอลัมน์นี้
+  headcountSnapshotJson Json? @map("headcount_snapshot_json")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   createdBy String   @map("created_by") @db.Uuid
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)

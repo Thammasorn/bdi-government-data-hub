@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 
 import { ListPageHeader } from "@/components/list/ListPageHeader";
+import { Card, CardHeader } from "@/components/ui/Card";
 import { CHANGE_STATUS_META,
   type ChangeStatus, type HeadcountRow } from "@/lib/representatives";
 
@@ -87,11 +88,11 @@ export function HeadcountTable({ rows }: { rows: HeadcountRow[] }) {
         <thead>
           <tr className="border-b border-line text-left text-ink-muted">
             <th className="py-2 pr-3 font-medium">บทบาท</th>
-            <th className="px-3 py-2 text-right font-medium">ปัจจุบัน</th>
-            <th className="px-3 py-2 text-right font-medium">ยกเลิก</th>
-            <th className="px-3 py-2 text-right font-medium">เพิ่ม</th>
-            <th className="px-3 py-2 text-right font-medium">หลังดำเนินการ</th>
-            <th className="py-2 pl-3 text-right font-medium">ขั้นต่ำ–สูงสุด</th>
+            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">ปัจจุบัน</th>
+            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">ยกเลิก</th>
+            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">เพิ่ม</th>
+            <th className="whitespace-nowrap px-3 py-2 text-right font-medium">หลังดำเนินการ</th>
+            <th className="whitespace-nowrap py-2 pl-3 text-right font-medium">ขั้นต่ำ–สูงสุด</th>
           </tr>
         </thead>
         <tbody>
@@ -100,6 +101,7 @@ export function HeadcountTable({ rows }: { rows: HeadcountRow[] }) {
               <td className="py-2 pr-3">
                 {row.roleLabel}
                 {row.problem ? <p className="text-[13px]">{row.problem}</p> : null}
+                {row.remedy ? <p className="text-[13px] text-ink-muted">{row.remedy}</p> : null}
                 {row.notice ? <p className="text-[13px] text-warning">{row.notice}</p> : null}
               </td>
               <td className="px-3 py-2 text-right">{row.current}</td>
@@ -114,5 +116,36 @@ export function HeadcountTable({ rows }: { rows: HeadcountRow[] }) {
         </tbody>
       </table>
     </div>
+  );
+}
+
+/**
+ * การ์ด "จำนวนหลังดำเนินการ" — หน้ากรอก หน้าตรวจสอบก่อนนำส่ง และหน้ารายละเอียดใช้ตัวเดียวกัน
+ *
+ * จำนวนที่อยู่นอกช่วงเป็นคำเตือน ไม่ใช่เงื่อนไขนำส่ง หน่วยงานนำส่งได้ แต่เจ้าหน้าที่ยืนยันไม่ได้จนกว่าจะแก้
+ * `warn` ปิดคำเตือนนั้นเมื่อคำขอไม่อยู่กับหน่วยงานแล้ว เช่นตารางที่บันทึกไว้ตอนปิดคำขอ
+ */
+export function HeadcountCard({
+  rows,
+  description,
+  warn = true,
+}: {
+  rows: HeadcountRow[];
+  description?: string;
+  warn?: boolean;
+}) {
+  const outOfRange = warn && rows.some((row) => row.problem);
+  return (
+    <Card>
+      <CardHeader title="จำนวนหลังดำเนินการ" description={description} />
+      <div className="px-6 py-4">
+        <HeadcountTable rows={rows} />
+        {outOfRange ? (
+          <p className="mt-3 rounded-xl border-l-[3px] border-warning bg-warning-bg px-4 py-3 text-sm text-ink">
+            คำขอนี้ยังนำส่งได้ แต่ BDI จะยืนยันคำขอไม่ได้จนกว่าจำนวนผู้แทนหลังดำเนินการจะอยู่ในช่วงขั้นต่ำ–สูงสุดที่กำหนด
+          </p>
+        ) : null}
+      </div>
+    </Card>
   );
 }
