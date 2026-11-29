@@ -1,4 +1,6 @@
 import type { OrgEvent, TimelineCreator } from "@/components/organization/Timeline";
+import type { ActivationKeyStatus } from "./admin";
+import type { DeliveryView } from "./deliveries";
 import {
   containsThai,
   isValidEmail,
@@ -69,6 +71,20 @@ export interface Representative {
   roleLabel: string;
   openRequests: string[];
   organization?: { id: string; nameTh: string };
+}
+
+/** คำเชิญหนึ่งใบของผู้แทน — `GET /representatives/:userAccountId/invitations` (การ์ด feedback_261126_01) */
+export interface RepresentativeInvitation {
+  id: string;
+  status: ActivationKeyStatus;
+  issuedAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  revokedAt: string | null;
+  remindedAt: string | null;
+  roleCode: string;
+  roleLabel: string;
+  emailDelivery: DeliveryView | null;
 }
 
 export interface SeatSummary {
