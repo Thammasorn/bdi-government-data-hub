@@ -257,6 +257,12 @@ function OrganizationHome({
    * (backend ปฏิเสธอยู่แล้ว) banner บนหัวหน้าบอกเหตุผลแทน รายการคำขอยังแสดงให้ดูได้ตามเดิม
    */
   const frozen = isOrganizationFrozen(organization?.status);
+  /**
+   * ต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ — ครึ่งชุดข้อมูลทำแบบเดียวกับตอนระงับ: ไม่ชวนให้พิจารณาหรือเริ่มคำขอใหม่
+   * เพราะ backend ตอบ 409 `legal_docs_update_required` ทั้งการอนุมัติของผู้มีอำนาจและการสร้างฉบับร่าง
+   * กล่องแจ้งบนหัวหน้า (`LegalLockNotice`) บอกว่าต้องทำอะไรก่อน (card "แก้คำเตือนเรื่องมีเอกสารกฎหมายเวอร์ชั่นใหม่")
+   */
+  const datasetsOnHold = frozen || isLegalLocked(organization);
   const datasetHalfIsEmpty = !organizationActive && summary !== null && summary.total === 0;
 
   return (
@@ -314,11 +320,11 @@ function OrganizationHome({
         <Spinner className="min-h-[40vh]" />
       ) : datasetHalfIsEmpty ? null : (
         <>
-          <StatTiles summary={summary} frozen={frozen} />
+          <StatTiles summary={summary} onHold={datasetsOnHold} />
 
           {/* ผู้มีอำนาจกระทำการแทนคือคนเดียวที่กดต่อได้เมื่อคำขอค้างที่ด่านนี้
               จึงยกขึ้นมาเป็นการ์ดแยก ไม่ให้จมอยู่ในรายการรวม */}
-          {isApprover && !frozen && awaitingMe && awaitingMe.rows.length > 0 ? (
+          {isApprover && !datasetsOnHold && awaitingMe && awaitingMe.rows.length > 0 ? (
             <Card className="mb-8 border-l-[3px] border-l-coral-500">
               <div className="flex flex-col gap-4 p-6 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -576,7 +582,7 @@ function RegistrationReturnedNotice({ request }: { request: Organization }) {
  * ORGANIZATION_APPROVAL ให้ผู้มีอำนาจกระทำการแทน ซึ่งตรงกับที่การ์ดสั่งไว้พอดี ถ้าวันหนึ่ง
  * ด่านย้ายมือ กล่องที่เด่นจะย้ายตาม โดยไม่ต้องแก้ไฟล์นี้
  */
-function StatTiles({ summary, frozen = false }: { summary: ListSummary; frozen?: boolean }) {
+function StatTiles({ summary, onHold = false }: { summary: ListSummary; onHold?: boolean }) {
   const { start: startDataset, starting: startingDataset } = useDatasetRegistration();
 
   const computed = useMemo(() => {
@@ -660,10 +666,10 @@ function StatTiles({ summary, frozen = false }: { summary: ListSummary; frozen?:
     ];
   }, [summary]);
   /**
-   * หน่วยงานถูกระงับหรือยุติ — ไม่มีกล่องไหนเป็น "รอคุณดำเนินการ" อีก เพราะไม่มีอะไรให้ทำได้ (backend ตอบ 409)
-   * ตัวเลขยังอยู่ให้ดูได้ ส่วนสีส้มกับคำชวนให้ทำถูกถอดออก banner บนหัวหน้าบอกเหตุผลแล้ว
+   * หน่วยงานถูกระงับ ยุติ หรือต้องลงนามเอกสารกฎหมายเวอร์ชันใหม่ — ไม่มีกล่องไหนเป็น "รอคุณดำเนินการ" อีก
+   * เพราะไม่มีอะไรให้ทำได้ (backend ตอบ 409) ตัวเลขยังอยู่ให้ดูได้ ส่วนสีส้มกับคำชวนให้ทำถูกถอดออก banner บนหัวหน้าบอกเหตุผลแล้ว
    */
-  const tiles = frozen ? computed.map((t) => ({ ...t, mine: false })) : computed;
+  const tiles = onHold ? computed.map((t) => ({ ...t, mine: false })) : computed;
 
   const hasOwn = tiles.some((t) => t.mine);
 
