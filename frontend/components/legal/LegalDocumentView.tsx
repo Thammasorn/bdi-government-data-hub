@@ -156,7 +156,8 @@ export function LegalDocumentView({
               ? [
                   { label: "เวอร์ชัน", value: signed.versionDisplay },
                   { label: "วันที่มีผล", value: thaiDate(signed.effectiveAt) },
-                  { label: "วันที่อนุมัติ", value: thaiDate(signed.bdiApprovedAt) },
+                  // วันที่ BDI ลงนามด่านสุดท้าย — หน้านี้แสดงเอกสารที่ลงนามแล้ว จึงเรียกว่าวันที่ลงนาม (feedback_261126_05)
+                  { label: "วันที่ลงนาม", value: thaiDate(signed.bdiApprovedAt) },
                   { label: "ผู้มีอำนาจอนุมัติของหน่วยงาน", value: signed.orgApproverName ?? "—" },
                   { label: "ผู้มีอำนาจอนุมัติของ BDI", value: signed.bdiApproverName ?? "—" },
                   {

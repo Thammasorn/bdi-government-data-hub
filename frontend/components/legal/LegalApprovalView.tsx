@@ -141,7 +141,8 @@ export function LegalApprovalView({
                 ? [
                     { label: "เวอร์ชัน", value: detail.current.versionDisplay },
                     { label: "วันที่มีผล", value: thaiDate(detail.current.effectiveAt) },
-                    { label: "วันที่อนุมัติ", value: thaiDate(detail.current.approvedAt) },
+                    // ค่าเดียวกับ "วันที่ลงนาม" ในหน้าเอกสาร — ใช้ป้ายเดียวกัน (feedback_261126_05)
+                    { label: "วันที่ลงนาม", value: thaiDate(detail.current.approvedAt) },
                   ]
                 : [],
             },
