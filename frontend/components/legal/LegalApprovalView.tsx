@@ -161,11 +161,12 @@ export function LegalApprovalView({
               facts: [
                 { label: "เวอร์ชัน", value: approval.versionDisplay },
                 { label: "วันที่มีผล", value: thaiDate(approval.effectiveAt) },
-                { label: "วันที่อนุมัติ", value: approval.activatedAt
+                // ใช้คำเดียวกับกล่องเวอร์ชันปัจจุบัน ระหว่างรอก็เรียกว่ารอลงนาม (Feedback 20261208 ในการ์ด feedback_261126_05)
+                { label: "วันที่ลงนาม", value: approval.activatedAt
                     ? thaiDate(approval.activatedAt)
                     : approval.status === "CANCELLED"
                       ? "ยกเลิกแล้ว"
-                      : "รออนุมัติ",
+                      : "รอลงนาม",
                 },
               ],
             },
