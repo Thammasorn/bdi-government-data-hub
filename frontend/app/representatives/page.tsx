@@ -229,11 +229,12 @@ function RepresentativeRoster() {
     },
     {
       key: "details",
-      header: "details",
+      header: "",
+      // ปุ่มเดียวกับ "ดูรายละเอียด" ในตารางอื่น ๆ (เช่น LegalStatusTable)
       cell: (p) => (
-        <button type="button" className="whitespace-nowrap text-navy-700 underline" onClick={() => setViewing(p)}>
-          view detail
-        </button>
+        <Button size="sm" variant="secondary" className="whitespace-nowrap" onClick={() => setViewing(p)}>
+          ดูรายละเอียด
+        </Button>
       ),
     },
   ];
