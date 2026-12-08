@@ -1098,7 +1098,7 @@ handlers with `adminActorId()`; `seed:demo` must delete these tables first, beca
 with `Restrict`. Replacing the only person in a role when the successor uses the same e-mail cannot be done here, because the old
 person still holds the address at confirmation and removing them first would leave zero: an administrator does it in the console.
 
-**The roster's "view detail" shows that person's invitation history** (card feedback_261126_01, 2026-11-29). It is fetched when the
+**The roster's "ดูรายละเอียด" button (was "view detail") shows that person's invitation history** (card feedback_261126_01, 2026-11-29). It is fetched when the
 dialog opens, from `GET /api/representative-changes/representatives/:userAccountId/invitations` — keys of **that organisation in the
 two representative roles only**, so an organisation never sees invitations the same person got elsewhere (a coordinator's own session
 decides the organisation; BDI must pass `organizationId`). Each key carries its latest invitation e-mail (`latestBySubject()`, the
